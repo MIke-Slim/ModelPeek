@@ -66,20 +66,44 @@ def calc_normal(p1, p2, p3):
         return (0.0, 0.0, 1.0)
     return (nx/l, ny/l, nz/l)
 
-def write_stl(out_path, triangles):
+def write_stl(out_path, triangles, max_tris=250000):
     if not triangles:
         return False
-    with open(out_path, 'wb') as f:
-        header = b"ModelPeek Multi-Format STL Converter"
-        f.write(header.ljust(80, b'\0'))
-        f.write(struct.pack('<I', len(triangles)))
-        for norm, p1, p2, p3 in triangles:
-            f.write(struct.pack('<3f', norm[0], norm[1], norm[2]))
-            f.write(struct.pack('<3f', p1[0], p1[1], p1[2]))
-            f.write(struct.pack('<3f', p2[0], p2[1], p2[2]))
-            f.write(struct.pack('<3f', p3[0], p3[1], p3[2]))
-            f.write(struct.pack('<H', 0))
-    return os.path.exists(out_path) and os.path.getsize(out_path) > 84
+    if len(triangles) > max_tris:
+        step = max(1, len(triangles) // max_tris)
+        triangles = triangles[::step]
+    tmp_path = out_path + ".part"
+    try:
+        header = b"ModelPeek Multi-Format STL Converter".ljust(80, b'\0')
+        with open(tmp_path, 'wb') as f:
+            f.write(header)
+            f.write(struct.pack('<I', len(triangles)))
+            chunk = bytearray()
+            pack_into = struct.Struct('<12fH').pack
+            for norm, p1, p2, p3 in triangles:
+                chunk.extend(pack_into(
+                    norm[0], norm[1], norm[2],
+                    p1[0], p1[1], p1[2],
+                    p2[0], p2[1], p2[2],
+                    p3[0], p3[1], p3[2],
+                    0
+                ))
+                if len(chunk) >= 200000:
+                    f.write(chunk)
+                    chunk.clear()
+            if chunk:
+                f.write(chunk)
+            f.flush()
+        os.replace(tmp_path, out_path)
+        return os.path.exists(out_path) and os.path.getsize(out_path) > 84
+    except Exception as e:
+        print(f"WARN: write_stl failed: {e}", file=sys.stderr)
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        return False
 
 def edges_to_stl(edges, bbox, out_stl_path, sides=6):
     max_dim = max(bbox.XLength, bbox.YLength, bbox.ZLength)
@@ -286,15 +310,30 @@ def convert_cad_fallback_to_stl(cad_path, out_stl_path):
         return write_stl(out_stl_path, triangles)
     return False
 
-def convert_cad_to_stl(cad_path, out_stl_path, deflection=0.1):
+def convert_cad_to_stl(cad_path, out_stl_path, deflection=0.1, max_tris=250000):
     if HAS_FREECAD:
         try:
             shape = Part.Shape()
             shape.read(cad_path)
             if len(shape.Faces) > 0:
-                shape.exportStl(out_stl_path)
-                if os.path.exists(out_stl_path) and os.path.getsize(out_stl_path) > 0:
-                    return True
+                # NEVER call shape.exportStl() (unbounded ASCII STL can produce 16GB+ files)
+                diag = max(shape.BoundBox.DiagonalLength, 1.0)
+                tol = max(diag * 0.004, 0.15)
+                verts, facets = shape.tessellate(tol)
+                if len(facets) > max_tris:
+                    verts, facets = shape.tessellate(tol * 2.5)
+                if facets:
+                    step = max(1, len(facets) // max_tris) if len(facets) > max_tris else 1
+                    triangles = []
+                    for idx in range(0, len(facets), step):
+                        f0, f1, f2 = facets[idx]
+                        a, b, c = verts[f0], verts[f1], verts[f2]
+                        p1 = (float(a.x), float(a.y), float(a.z))
+                        p2 = (float(b.x), float(b.y), float(b.z))
+                        p3 = (float(c.x), float(c.y), float(c.z))
+                        triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
+                    if write_stl(out_stl_path, triangles, max_tris=max_tris):
+                        return True
             if len(shape.Edges) > 0:
                 if edges_to_stl(shape.Edges, shape.BoundBox, out_stl_path):
                     return True
@@ -318,7 +357,7 @@ def convert_3mf_to_stl(in_path, out_stl_path):
                     if v1 < len(verts) and v2 < len(verts) and v3 < len(verts):
                         p1, p2, p3 = verts[v1], verts[v2], verts[v3]
                         triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
-    return write_stl(out_stl_path, triangles)
+    return write_stl(out_stl_path, triangles, max_tris=200000)
 
 # 2. GLTF / GLB Converter
 def convert_gltf_glb_to_stl(in_path, out_stl_path):

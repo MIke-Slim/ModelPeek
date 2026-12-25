@@ -51,8 +51,8 @@ static HFONT g_hFontSmall = NULL;
 // CLSIDs
 static const LPCWSTR CLSID_THUMB_KEY = L"{e357fccd-a995-4576-b01f-234630154e96}";
 static const LPCWSTR CLSID_PREV_KEY  = L"{8895b1c6-b41f-4c1c-a562-0d564250836f}";
-static const LPCWSTR CLSID_THUMB_VAL = L"{E9B34A3E-94A5-47F1-A4FD-258F2C411311}";
-static const LPCWSTR CLSID_PREV_VAL  = L"{C81B4AE3-6C73-4DC1-8316-04DE665F09B1}";
+static const LPCWSTR CLSID_THUMB_VAL = L"{B5A5C70A-7023-41E9-8CE9-B943B7B3E31A}";
+static const LPCWSTR CLSID_PREV_VAL  = L"{8888E441-A88B-4B9F-8408-A4BD114B3E01}";
 
 struct FormatInfo {
     std::wstring ext;
@@ -176,39 +176,41 @@ std::wstring GetCacheDirPath() {
     return L"";
 }
 
-void GetCacheStats(int& outFiles, double& outSizeMB) {
-    outFiles = 0;
-    outSizeMB = 0.0;
-    std::wstring dir = GetCacheDirPath();
-    if (dir.empty() || !PathFileExistsW(dir.c_str())) return;
+std::wstring GetLocalLowModelPeekDir() {
+    PWSTR path = NULL;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, NULL, &path)) && path) {
+        std::wstring dir = std::wstring(path) + L"\\ModelPeek";
+        CoTaskMemFree(path);
+        return dir;
+    }
+    WCHAR userProfile[MAX_PATH] = {0};
+    if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH)) {
+        return std::wstring(userProfile) + L"\\AppData\\LocalLow\\ModelPeek";
+    }
+    return L"";
+}
 
+static void AccumulateDirStats(const std::wstring& dir, int& outFiles, unsigned __int64& outBytes) {
+    if (dir.empty() || !PathFileExistsW(dir.c_str())) return;
     std::wstring search = dir + L"\\*.*";
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileW(search.c_str(), &fd);
     if (hFind == INVALID_HANDLE_VALUE) return;
-
-    unsigned __int64 totalBytes = 0;
     do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             outFiles++;
-            unsigned __int64 fileSize = ((unsigned __int64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-            totalBytes += fileSize;
+            outBytes += ((unsigned __int64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
-
-    outSizeMB = (double)totalBytes / (1024.0 * 1024.0);
 }
 
-void ClearCacheFiles() {
-    std::wstring dir = GetCacheDirPath();
+static void DeleteDirFiles(const std::wstring& dir) {
     if (dir.empty() || !PathFileExistsW(dir.c_str())) return;
-
     std::wstring search = dir + L"\\*.*";
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileW(search.c_str(), &fd);
     if (hFind == INVALID_HANDLE_VALUE) return;
-
     do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             std::wstring filePath = dir + L"\\" + fd.cFileName;
@@ -216,6 +218,36 @@ void ClearCacheFiles() {
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
+}
+
+void GetCacheStats(int& outFiles, double& outSizeMB) {
+    outFiles = 0;
+    outSizeMB = 0.0;
+    unsigned __int64 totalBytes = 0;
+
+    AccumulateDirStats(GetCacheDirPath(), outFiles, totalBytes);
+
+    std::wstring lowDir = GetLocalLowModelPeekDir();
+    if (!lowDir.empty()) {
+        AccumulateDirStats(lowDir + L"\\cache\\preview_mesh", outFiles, totalBytes);
+        std::wstring logFile = lowDir + L"\\modelpeek_shell.log";
+        WIN32_FILE_ATTRIBUTE_DATA fad = {0};
+        if (GetFileAttributesExW(logFile.c_str(), GetFileExInfoStandard, &fad)) {
+            outFiles++;
+            totalBytes += ((unsigned __int64)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        }
+    }
+
+    outSizeMB = (double)totalBytes / (1024.0 * 1024.0);
+}
+
+void ClearCacheFiles() {
+    DeleteDirFiles(GetCacheDirPath());
+    std::wstring lowDir = GetLocalLowModelPeekDir();
+    if (!lowDir.empty()) {
+        DeleteDirFiles(lowDir + L"\\cache\\preview_mesh");
+        DeleteFileW((lowDir + L"\\modelpeek_shell.log").c_str());
+    }
 }
 
 void UnblockDirectory(const std::wstring& folderPath, int& unblockedCount) {

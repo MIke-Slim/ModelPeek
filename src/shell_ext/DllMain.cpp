@@ -70,7 +70,20 @@ static void DeleteRegTreeIfExists(HKEY root, LPCWSTR subKey) {
     RegDeleteTreeW(root, subKey);
 }
 
-// Supported file extensions
+static void RemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR expectedClsid) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        WCHAR val[128] = {0};
+        DWORD sz = sizeof(val);
+        LONG res = RegQueryValueExW(hKey, NULL, NULL, NULL, (LPBYTE)val, &sz);
+        RegCloseKey(hKey);
+        if (res == ERROR_SUCCESS && _wcsicmp(val, expectedClsid) == 0) {
+            RegDeleteTreeW(root, keyPath.c_str());
+        }
+    }
+}
+
+// Supported file extensions (v2.1.3 - 18 formats)
 static const LPCWSTR SUPPORTED_EXTS[] = {
     // Standard CAD & Mesh
     L".step", L".stp", L".stl", L".obj", L".fbx", L".glb", L".gltf", L".3mf",
@@ -81,6 +94,32 @@ static const LPCWSTR SUPPORTED_EXTS[] = {
     // Tier 3 (AutoCAD & Point Clouds):
     L".dxf", L".pcd"
 };
+
+// Legacy removed extensions & ProgIDs from older experimental builds
+static const LPCWSTR LEGACY_REMOVED_EXTS[] = {
+    L".sldprt", L".sldasm", L".ipt", L".iam", L".rvt",
+    L".las", L".laz", L".inp", L".vtu", L".vtk"
+};
+
+static const LPCWSTR LEGACY_REMOVED_PROGIDS[] = {
+    L"SldPart.Document", L"Inventor.PartDocument", L"AutoCADLayerState"
+};
+
+static void CleanLegacyRegistrations(HKEY root) {
+    static const LPCWSTR THUMB_KEY = L"\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
+    static const LPCWSTR PREV_KEY  = L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+
+    for (LPCWSTR ext : LEGACY_REMOVED_EXTS) {
+        std::wstring base = std::wstring(L"Software\\Classes\\") + ext;
+        RemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        RemoveShellExIfOurs(root, base + PREV_KEY,  CLSID_PREVIEW_STRING);
+    }
+    for (LPCWSTR pid : LEGACY_REMOVED_PROGIDS) {
+        std::wstring base = std::wstring(L"Software\\Classes\\") + pid;
+        RemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        RemoveShellExIfOurs(root, base + PREV_KEY,  CLSID_PREVIEW_STRING);
+    }
+}
 
 static HKEY GetRegistryRoot() {
     HKEY testKey = NULL;
@@ -169,6 +208,12 @@ STDAPI DllRegisterServer() {
         }
     }
 
+    // 5. Remove any stale v2.2.0 experimental registrations (always clean HKCU, and HKLM when admin)
+    CleanLegacyRegistrations(HKEY_CURRENT_USER);
+    if (root == HKEY_LOCAL_MACHINE) {
+        CleanLegacyRegistrations(HKEY_LOCAL_MACHINE);
+    }
+
     // Notify Explorer of shell changes
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     LogTrace(L"DllRegisterServer completed successfully.");
@@ -196,6 +241,11 @@ STDAPI DllUnregisterServer() {
 
         std::wstring shellExPrev = std::wstring(L"Software\\Classes\\") + ext + L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
         DeleteRegTreeIfExists(root, shellExPrev.c_str());
+    }
+
+    CleanLegacyRegistrations(HKEY_CURRENT_USER);
+    if (root == HKEY_LOCAL_MACHINE) {
+        CleanLegacyRegistrations(HKEY_LOCAL_MACHINE);
     }
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);

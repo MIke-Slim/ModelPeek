@@ -94,43 +94,65 @@ bool LoadSTL(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB,
         fclose(f);
         return !tris.empty();
     } else {
-        fseek(f, 80, SEEK_SET);
-        uint32_t count = 0;
-        fread(&count, 4, 1, f);
-        if (count == 0 || count > 10000000) {
+        _fseeki64(f, 0, SEEK_END);
+        long long fileSize = _ftelli64(f);
+        if (fileSize < 84) {
             fclose(f);
             return false;
         }
+        _fseeki64(f, 80, SEEK_SET);
+        uint32_t count = 0;
+        if (fread(&count, 4, 1, f) != 1 || count == 0 || count > 10000000) {
+            fclose(f);
+            return false;
+        }
+        long long expectedSize = 84LL + (long long)count * 50LL;
+        if (fileSize < expectedSize) {
+            uint32_t maxBySize = (uint32_t)((fileSize - 84LL) / 50LL);
+            if (maxBySize == 0) {
+                fclose(f);
+                return false;
+            }
+            count = maxBySize;
+        }
 
         tris.resize(count);
-        for (uint32_t i = 0; i < count; ++i) {
-            float n[3], v[9];
-            uint16_t attr;
-            fread(n, 4, 3, f);
-            fread(v, 4, 9, f);
-            fread(&attr, 2, 1, f);
-
-            tris[i].normal = {n[0], n[1], n[2]};
-            for (int j = 0; j < 3; ++j) {
-                tris[i].v[j] = {v[j * 3], v[j * 3 + 1], v[j * 3 + 2]};
-                minB.x = std::min(minB.x, tris[i].v[j].x);
-                minB.y = std::min(minB.y, tris[i].v[j].y);
-                minB.z = std::min(minB.z, tris[i].v[j].z);
-                maxB.x = std::max(maxB.x, tris[i].v[j].x);
-                maxB.y = std::max(maxB.y, tris[i].v[j].y);
-                maxB.z = std::max(maxB.z, tris[i].v[j].z);
+        const uint32_t CHUNK = 4096;
+        std::vector<uint8_t> buf((size_t)CHUNK * 50);
+        uint32_t loaded = 0;
+        while (loaded < count) {
+            uint32_t batch = std::min(CHUNK, count - loaded);
+            size_t got = fread(buf.data(), 50, batch, f);
+            if (got == 0) break;
+            for (size_t k = 0; k < got; ++k) {
+                const uint8_t* ptr = buf.data() + k * 50;
+                float fv[12];
+                memcpy(fv, ptr, 48);
+                Triangle& t = tris[loaded + k];
+                t.normal = {fv[0], fv[1], fv[2]};
+                for (int j = 0; j < 3; ++j) {
+                    Vec3 pt = {fv[3 + j * 3], fv[4 + j * 3], fv[5 + j * 3]};
+                    t.v[j] = pt;
+                    minB.x = std::min(minB.x, pt.x);
+                    minB.y = std::min(minB.y, pt.y);
+                    minB.z = std::min(minB.z, pt.z);
+                    maxB.x = std::max(maxB.x, pt.x);
+                    maxB.y = std::max(maxB.y, pt.y);
+                    maxB.z = std::max(maxB.z, pt.z);
+                }
+                if (t.normal.dot(t.normal) < 1e-4f) {
+                    Vec3 edge1 = t.v[1] - t.v[0];
+                    Vec3 edge2 = t.v[2] - t.v[0];
+                    t.normal = edge1.cross(edge2).normalize();
+                } else {
+                    t.normal = t.normal.normalize();
+                }
             }
-
-            if (tris[i].normal.dot(tris[i].normal) < 1e-4f) {
-                Vec3 edge1 = tris[i].v[1] - tris[i].v[0];
-                Vec3 edge2 = tris[i].v[2] - tris[i].v[0];
-                tris[i].normal = edge1.cross(edge2).normalize();
-            } else {
-                tris[i].normal = tris[i].normal.normalize();
-            }
+            loaded += (uint32_t)got;
         }
+        tris.resize(loaded);
         fclose(f);
-        return true;
+        return !tris.empty();
     }
 }
 
@@ -1066,26 +1088,52 @@ bool LoadBREP(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB
 
 bool SaveSTL(const std::wstring& wpath, const std::vector<Triangle>& tris) {
     if (tris.empty()) return false;
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
+    std::wstring tmpPath = wpath + L".tmp";
+    FILE* f = _wfopen(tmpPath.c_str(), L"wb");
     if (!f) return false;
     char header[80] = "ModelPeek Native High-Speed STL Exporter";
     fwrite(header, 1, 80, f);
     uint32_t count = (uint32_t)tris.size();
     fwrite(&count, 4, 1, f);
-    for (const auto& t : tris) {
-        fwrite(&t.normal, 4, 3, f);
-        fwrite(&t.v[0], 4, 3, f);
-        fwrite(&t.v[1], 4, 3, f);
-        fwrite(&t.v[2], 4, 3, f);
-        uint16_t attr = 0;
-        fwrite(&attr, 2, 1, f);
+    const size_t CHUNK = 4096;
+    std::vector<uint8_t> buf;
+    buf.reserve(CHUNK * 50);
+    for (size_t i = 0; i < tris.size(); ++i) {
+        const Triangle& t = tris[i];
+        uint8_t rec[50];
+        memcpy(rec + 0,  &t.normal, 12);
+        memcpy(rec + 12, &t.v[0],   12);
+        memcpy(rec + 24, &t.v[1],   12);
+        memcpy(rec + 36, &t.v[2],   12);
+        rec[48] = 0; rec[49] = 0;
+        buf.insert(buf.end(), rec, rec + 50);
+        if (buf.size() >= CHUNK * 50) {
+            if (fwrite(buf.data(), 1, buf.size(), f) != buf.size()) {
+                fclose(f);
+                DeleteFileW(tmpPath.c_str());
+                return false;
+            }
+            buf.clear();
+        }
     }
+    if (!buf.empty() && fwrite(buf.data(), 1, buf.size(), f) != buf.size()) {
+        fclose(f);
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+    fflush(f);
     fclose(f);
+    if (!MoveFileExW(tmpPath.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
     return true;
 }
 
 // 256x256 Soft Rasterizer for CAD Thumbnails
 void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const Vec3& maxB, int W, int H, const std::wstring& outBmp) {
+    W = std::clamp(W, 64, 256);
+    H = std::clamp(H, 64, 256);
     std::vector<uint32_t> pixels(W * H, 0xFF1E222B); // CAD dark slate background
     std::vector<float> zbuffer(W * H, 1e9f);
 
@@ -1120,7 +1168,9 @@ void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const 
         return (cx - ax) * (by - ay) - (cy - ay) * (bx - ax);
     };
 
-    for (const auto& tri : tris) {
+    size_t triStep = (tris.size() > 150000) ? (tris.size() / 120000) : 1;
+    for (size_t triIdx = 0; triIdx < tris.size(); triIdx += triStep) {
+        const auto& tri = tris[triIdx];
         float sx[3], sy[3], sz[3];
         for (int j = 0; j < 3; ++j) {
             project(tri.v[j], sx[j], sy[j], sz[j]);
@@ -1184,12 +1234,17 @@ void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const 
     bih.biBitCount = 32;
     bih.biCompression = BI_RGB;
 
-    FILE* out = _wfopen(outBmp.c_str(), L"wb");
+    std::wstring tmpBmp = outBmp + L".tmp";
+    FILE* out = _wfopen(tmpBmp.c_str(), L"wb");
     if (out) {
         fwrite(&bfh, sizeof(bfh), 1, out);
         fwrite(&bih, sizeof(bih), 1, out);
         fwrite(pixels.data(), 4, pixels.size(), out);
+        fflush(out);
         fclose(out);
+        if (!MoveFileExW(tmpBmp.c_str(), outBmp.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+            DeleteFileW(tmpBmp.c_str());
+        }
     }
 }
 
@@ -1247,19 +1302,46 @@ bool RunCadConverter(const std::wstring& inputStep, const std::wstring& outputSt
     std::vector<WCHAR> cmdLine(cmdStr.begin(), cmdStr.end());
     cmdLine.push_back(L'\0');
 
-    if (!CreateProcessW(NULL, cmdLine.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
+    if (!CreateProcessW(NULL, cmdLine.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        if (hJob) CloseHandle(hJob);
         std::wcerr << L"CreateProcessW FAILED, err=" << GetLastError() << L" cmd=" << cmdStr << std::endl;
         return false;
     }
 
-    WaitForSingleObject(pi.hProcess, 15000);
-    DWORD exitCode = 0;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
-    CloseHandle(pi.hProcess);
+    if (hJob) {
+        AssignProcessToJobObject(hJob, pi.hProcess);
+    }
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
 
-    if (exitCode != 0) {
-        std::wcerr << L"Python process failed with exitCode=" << exitCode << L" cmd=" << cmdStr << std::endl;
+    DWORD waitRes = WaitForSingleObject(pi.hProcess, 12000);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+        if (hJob) TerminateJobObject(hJob, 1);
+        std::wcerr << L"Python converter timed out after 12s" << std::endl;
+    } else {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    }
+    CloseHandle(pi.hProcess);
+    if (hJob) CloseHandle(hJob);
+
+    std::wstring outPart = std::wstring(fullOut) + L".part";
+    DeleteFileW(outPart.c_str());
+
+    if (waitRes == WAIT_TIMEOUT || exitCode != 0) {
+        DeleteFileW(fullOut);
+        if (exitCode != 0) {
+            std::wcerr << L"Python process failed with exitCode=" << exitCode << L" cmd=" << cmdStr << std::endl;
+        }
+        return false;
     }
 
     return PathFileExistsW(fullOut) == TRUE;
@@ -1300,12 +1382,19 @@ bool ProcessThumbnail(const std::wstring& input, const std::wstring& output, int
         loaded = LoadBREP(input, tris, minB, maxB);
     }
 
-    // 2. Extended formats conversion fallback (.step, .stp, .iges, .igs, .brep, .brp, .gltf, .glb, .3mf, .dae, .fbx, etc.)
+    // 2. Extended formats conversion fallback (strict whitelist - fast-fail unsupported formats)
     if (!loaded) {
-        std::wstring tempStl = output + L".tmp.stl";
-        if (RunCadConverter(input, tempStl) && PathFileExistsW(tempStl.c_str())) {
-            loaded = LoadSTL(tempStl, tris, minB, maxB);
+        bool canUsePython = (ext == L".step" || ext == L".stp" || ext == L".iges" || ext == L".igs" ||
+                             ext == L".brep" || ext == L".brp" || ext == L".gltf" || ext == L".glb" ||
+                             ext == L".3mf"  || ext == L".dae" || ext == L".3ds"  || ext == L".gcode" ||
+                             ext == L".fbx");
+        if (canUsePython) {
+            std::wstring tempStl = output + L".tmp.stl";
+            if (RunCadConverter(input, tempStl) && PathFileExistsW(tempStl.c_str())) {
+                loaded = LoadSTL(tempStl, tris, minB, maxB);
+            }
             DeleteFileW(tempStl.c_str());
+            DeleteFileW((tempStl + L".part").c_str());
         }
     }
 
@@ -1353,7 +1442,26 @@ void RunDaemonMode() {
                         response = L"SUCCESS\n";
                     }
                 } else if (op == L"convert" && !arg1.empty() && !arg2.empty()) {
-                    if (RunCadConverter(arg1, arg2)) {
+                    std::wstring ext;
+                    size_t dot = arg1.find_last_of(L'.');
+                    if (dot != std::wstring::npos) {
+                        ext = arg1.substr(dot);
+                        for (auto& c : ext) c = towlower(c);
+                    }
+                    bool converted = false;
+                    std::vector<Triangle> tris;
+                    Vec3 minB, maxB;
+                    if (ext == L".step" || ext == L".stp") {
+                        if (LoadSTEP(arg1, tris, minB, maxB) && SaveSTL(arg2, tris)) converted = true;
+                    } else if (ext == L".iges" || ext == L".igs") {
+                        if (LoadIGES(arg1, tris, minB, maxB) && SaveSTL(arg2, tris)) converted = true;
+                    } else if (ext == L".brep" || ext == L".brp") {
+                        if (LoadBREP(arg1, tris, minB, maxB) && SaveSTL(arg2, tris)) converted = true;
+                    }
+                    if (!converted) {
+                        converted = RunCadConverter(arg1, arg2);
+                    }
+                    if (converted) {
                         response = L"SUCCESS\n";
                     }
                 }

@@ -53,8 +53,8 @@ static const wchar_t* G_EXTENSIONS[] = {
     L".ply", L".pcd", L".gcode", L".dae", L".3ds"
 };
 
-static const wchar_t* CLSID_THUMB = L"{E9B34A3E-94A5-47F1-A4FD-258F2C411311}";
-static const wchar_t* CLSID_PREV  = L"{C81B4AE3-6C73-4DC1-8316-04DE665F09B1}";
+static const wchar_t* CLSID_THUMB = L"{B5A5C70A-7023-41E9-8CE9-B943B7B3E31A}";
+static const wchar_t* CLSID_PREV  = L"{8888E441-A88B-4B9F-8408-A4BD114B3E01}";
 
 BOOL IsRunAsAdmin() {
     BOOL isAdmin = FALSE;
