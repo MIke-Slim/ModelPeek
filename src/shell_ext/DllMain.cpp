@@ -70,6 +70,16 @@ static void DeleteRegTreeIfExists(HKEY root, LPCWSTR subKey) {
     RegDeleteTreeW(root, subKey);
 }
 
+static bool ClsidExistsInRegistry(LPCWSTR clsidStr) {
+    std::wstring path = std::wstring(L"CLSID\\") + clsidStr;
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        RegCloseKey(hKey);
+        return true;
+    }
+    return false;
+}
+
 static void RemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR expectedClsid) {
     HKEY hKey = NULL;
     if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
@@ -80,6 +90,26 @@ static void RemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR 
         if (res == ERROR_SUCCESS && _wcsicmp(val, expectedClsid) == 0) {
             RegDeleteTreeW(root, keyPath.c_str());
         }
+    }
+}
+
+static void RestoreOrRemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR ourClsid, LPCWSTR restoreClsid) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_READ | KEY_WRITE, &hKey) == ERROR_SUCCESS) {
+        WCHAR val[128] = {0};
+        DWORD sz = sizeof(val);
+        LONG res = RegQueryValueExW(hKey, NULL, NULL, NULL, (LPBYTE)val, &sz);
+        if (res == ERROR_SUCCESS && _wcsicmp(val, ourClsid) == 0) {
+            if (root == HKEY_LOCAL_MACHINE && restoreClsid && ClsidExistsInRegistry(restoreClsid)) {
+                RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)restoreClsid, (DWORD)((wcslen(restoreClsid) + 1) * sizeof(WCHAR)));
+                RegCloseKey(hKey);
+                return;
+            }
+            RegCloseKey(hKey);
+            RegDeleteTreeW(root, keyPath.c_str());
+            return;
+        }
+        RegCloseKey(hKey);
     }
 }
 
@@ -108,10 +138,15 @@ static const LPCWSTR LEGACY_REMOVED_PROGIDS[] = {
 static void CleanLegacyRegistrations(HKEY root) {
     static const LPCWSTR THUMB_KEY = L"\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
     static const LPCWSTR PREV_KEY  = L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+    static const LPCWSTR SW_THUMB_HANDLER_CLSID = L"{72670837-AA64-4C1D-AB58-A9D9D31A1216}";
 
     for (LPCWSTR ext : LEGACY_REMOVED_EXTS) {
         std::wstring base = std::wstring(L"Software\\Classes\\") + ext;
-        RemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        if (_wcsicmp(ext, L".sldprt") == 0) {
+            RestoreOrRemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING, SW_THUMB_HANDLER_CLSID);
+        } else {
+            RemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        }
         RemoveShellExIfOurs(root, base + PREV_KEY,  CLSID_PREVIEW_STRING);
     }
     for (LPCWSTR pid : LEGACY_REMOVED_PROGIDS) {
