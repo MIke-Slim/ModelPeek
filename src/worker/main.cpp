@@ -1131,7 +1131,7 @@ bool SaveSTL(const std::wstring& wpath, const std::vector<Triangle>& tris) {
 }
 
 // 256x256 Soft Rasterizer for CAD Thumbnails
-void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const Vec3& maxB, int W, int H, const std::wstring& outBmp) {
+void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const Vec3& maxB, int W, int H, const std::wstring& outBmp, bool planar2D = false) {
     W = std::clamp(W, 64, 256);
     H = std::clamp(H, 64, 256);
     std::vector<uint32_t> pixels(W * H, 0xFF1E222B); // CAD dark slate background
@@ -1139,11 +1139,11 @@ void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const 
 
     Vec3 center = (minB + maxB) * 0.5f;
     Vec3 size = maxB - minB;
-    float maxDim = std::max({size.x, size.y, size.z});
+    float maxDim = planar2D ? std::max(size.x, size.y) : std::max({size.x, size.y, size.z});
     if (maxDim < 1e-3f) maxDim = 1.0f;
 
-    float yaw = 45.0f * 3.14159265f / 180.0f;
-    float pitch = 30.0f * 3.14159265f / 180.0f;
+    float yaw = planar2D ? 0.0f : (45.0f * 3.14159265f / 180.0f);
+    float pitch = planar2D ? 0.0f : (30.0f * 3.14159265f / 180.0f);
 
     float cosYaw = std::cos(yaw), sinYaw = std::sin(yaw);
     float cosPitch = std::cos(pitch), sinPitch = std::sin(pitch);
@@ -1188,10 +1188,12 @@ void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const 
         float ambient = 0.25f;
         float intensity = std::min(1.0f, ambient + diff1 * 0.65f + diff2);
 
-        uint8_t r = (uint8_t)std::clamp((int)(144.0f * intensity + 20.0f), 0, 255);
-        uint8_t g = (uint8_t)std::clamp((int)(164.0f * intensity + 25.0f), 0, 255);
-        uint8_t b = (uint8_t)std::clamp((int)(174.0f * intensity + 30.0f), 0, 255);
-        uint32_t color = 0xFF000000 | (r << 16) | (g << 8) | b;
+        uint32_t color = planar2D
+            ? (0xFF000000 | (170 << 16) | (225 << 8) | 245)
+            : (0xFF000000 |
+               ((uint8_t)std::clamp((int)(144.0f * intensity + 20.0f), 0, 255) << 16) |
+               ((uint8_t)std::clamp((int)(164.0f * intensity + 25.0f), 0, 255) << 8) |
+               (uint8_t)std::clamp((int)(174.0f * intensity + 30.0f), 0, 255));
 
         int minX = std::max(0, (int)std::floor(std::min({sx[0], sx[1], sx[2]})));
         int maxX = std::min(W - 1, (int)std::ceil(std::max({sx[0], sx[1], sx[2]})));
@@ -1402,7 +1404,9 @@ bool ProcessThumbnail(const std::wstring& input, const std::wstring& output, int
         return false;
     }
 
-    RenderThumbnail(tris, minB, maxB, size, size, output);
+    float maxXY = std::max(maxB.x - minB.x, maxB.y - minB.y);
+    bool planar2D = (ext == L".dxf") && ((maxB.z - minB.z) <= std::max(maxXY, 1.0f) * 0.01f);
+    RenderThumbnail(tris, minB, maxB, size, size, output, planar2D);
     return PathFileExistsW(output.c_str()) == TRUE;
 }
 

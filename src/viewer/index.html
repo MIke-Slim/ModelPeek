@@ -15,13 +15,19 @@
 
     <!-- 顶部状态与交互工具条 -->
     <div id="top-toolbar">
-        <div class="tool-group">
+        <div class="tool-group only-2d">
+            <button class="btn active" id="btn-mode-2d-toggle" title="点击切换到 3D 视图">📐 2D 平面</button>
+            <button class="btn" id="btn-fit-2d" title="居中适配整张图纸 (或双击画布)">适配全图</button>
+            <button class="btn" id="btn-rotate-2d" title="顺时针旋转图纸 90°">↻ 旋转90°</button>
+        </div>
+
+        <div class="tool-group only-3d">
             <button class="btn active" id="btn-mode-shaded-edges" data-render-mode="shaded_edges" title="实体加结构特征线">渲染+边线</button>
             <button class="btn" id="btn-mode-shaded" data-render-mode="shaded" title="纯着色高光实体">纯实体</button>
             <button class="btn" id="btn-mode-wireframe" data-render-mode="wireframe" title="网格线框模式">线框</button>
         </div>
 
-        <div class="tool-group">
+        <div class="tool-group only-3d">
             <button class="btn" id="btn-view-iso" data-view="iso" title="轴测等轴视图">等轴测</button>
             <button class="btn" id="btn-view-top" data-view="top" title="顶视图">顶视</button>
             <button class="btn" id="btn-view-front" data-view="front" title="前视图">前视</button>
@@ -30,10 +36,11 @@
         </div>
 
         <div class="tool-group">
-            <button class="btn" id="btn-dimensions" title="三维包围盒工程尺寸标注">📐 标注</button>
+            <button class="btn dxf-2d-switch hidden only-3d" id="btn-back-to-2d" title="返回 2D 平面图纸模式">📐 2D 平面</button>
+            <button class="btn" id="btn-dimensions" title="包围盒尺寸标注">📐 标注</button>
             <button class="btn" id="btn-measure" title="测量两点距离">📏 测量</button>
-            <button class="btn" id="btn-section" title="剖切截面观察">✂️ 剖切</button>
-            <button class="btn" id="btn-tree" title="零部件装配结构树">🌲 部件 (<span id="tree-count">0</span>)</button>
+            <button class="btn only-3d" id="btn-section" title="剖切截面观察">✂️ 剖切</button>
+            <button class="btn" id="btn-tree" title="图层 / 零部件列表"><span id="tree-btn-label">🌲 部件</span> (<span id="tree-count">0</span>)</button>
             <select id="theme-selector" class="theme-select" title="视口背景主题">
                 <option value="theme-dark">🌌 深色科技</option>
                 <option value="theme-blueprint">📐 工业蓝图</option>
@@ -101,6 +108,7 @@
             <span class="stat-label">三角面数:</span>
             <span class="stat-val" id="stat-faces">--</span>
         </div>
+        <div class="hud-hint" id="hud-hint"></div>
     </div>
 
     <!-- 加载动画指示层 -->
