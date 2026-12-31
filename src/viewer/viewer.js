@@ -338,8 +338,16 @@ class ModelPeekViewer {
     }
 
     createEnvironmentHelpers(size) {
-        if (this.gridHelper) this.scene.remove(this.gridHelper);
-        if (this.axesHelper) this.scene.remove(this.axesHelper);
+        if (this.gridHelper) {
+            this.scene.remove(this.gridHelper);
+            this.disposeHierarchy(this.gridHelper);
+            this.gridHelper = null;
+        }
+        if (this.axesHelper) {
+            this.scene.remove(this.axesHelper);
+            this.disposeHierarchy(this.axesHelper);
+            this.axesHelper = null;
+        }
 
         // Subtle CAD Ground Grid
         this.gridHelper = new THREE.GridHelper(size * 2, 20, 0x4c566a, 0x3b4252);
@@ -520,10 +528,10 @@ class ModelPeekViewer {
             }
         }
 
-        const rawName = displayName || filePath.split(/[\/\\]/).pop();
+        const rawName = displayName || filePath.split(/[?#]/)[0].split(/[\/\\]/).pop();
         this.showLoader(`加载中: ${rawName}...`);
-        const extSource = filePath.startsWith('blob:') ? rawName : filePath.split(/[\/\\]/).pop();
-        const ext = (extSource.split('.').pop() || '').toLowerCase();
+        const cleanPathForExt = (filePath.startsWith('blob:') ? rawName : filePath).split(/[?#]/)[0].split(/[\/\\]/).pop();
+        const ext = (cleanPathForExt.split('.').pop() || '').toLowerCase();
 
         const onProgress = (xhr) => {
             if (currentGen !== this.loadGeneration) return;
@@ -711,16 +719,23 @@ class ModelPeekViewer {
 
         this.currentModel.traverse((child) => {
             if (child.isMesh) {
-                const isTextOrTextured = (child.userData && child.userData.isTextLabel) || (child.material && child.material.map);
-                if (!isTextOrTextured) {
-                    if (!child.material || child.material.type === 'MeshBasicMaterial') {
+                const isTextLabel = !!(child.userData && child.userData.isTextLabel);
+                if (!isTextLabel) {
+                    if (Array.isArray(child.material)) {
+                        child.material = child.material.map((m) => {
+                            if (!m) return this.createDefaultMaterial();
+                            if (!m.map && m.type === 'MeshBasicMaterial') return this.createDefaultMaterial();
+                            m.side = THREE.DoubleSide;
+                            return m;
+                        });
+                    } else if (!child.material || (!child.material.map && child.material.type === 'MeshBasicMaterial')) {
                         child.material = this.createDefaultMaterial();
                     } else {
                         child.material.side = THREE.DoubleSide;
                     }
                 }
 
-                if (child.geometry && !(child.userData && child.userData.isTextLabel)) {
+                if (child.geometry && !isTextLabel) {
                     if (child.geometry.attributes && child.geometry.attributes.position) {
                         vertexCount += child.geometry.attributes.position.count;
                     }
@@ -938,7 +953,10 @@ class ModelPeekViewer {
 
         this.currentModel.traverse((child) => {
             if (child.isMesh && child.material) {
-                child.material.wireframe = (mode === 'wireframe');
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((mat) => {
+                    if (mat) mat.wireframe = (mode === 'wireframe');
+                });
             }
         });
         if (mode === 'shaded_edges' && (!this.edgeLines || this.edgeLines.children.length === 0)) {
@@ -1172,8 +1190,13 @@ class ModelPeekViewer {
         window.addEventListener('drop', (e) => {
             e.preventDefault();
             if (e.dataTransfer.files.length > 0) {
+                if (this._activeBlobUrl) {
+                    URL.revokeObjectURL(this._activeBlobUrl);
+                    this._activeBlobUrl = null;
+                }
                 const file = e.dataTransfer.files[0];
                 const url = URL.createObjectURL(file);
+                this._activeBlobUrl = url;
                 this.loadModel(url, file.name);
             }
         });
@@ -1218,10 +1241,16 @@ class ModelPeekViewer {
 
     clearMeasure() {
         this.measurePoints = [];
-        this.measureMarkers.forEach(m => this.scene.remove(m));
+        this.measureMarkers.forEach(m => {
+            this.scene.remove(m);
+            if (m.geometry) m.geometry.dispose();
+            if (m.material) m.material.dispose();
+        });
         this.measureMarkers = [];
         if (this.measureLine) {
             this.scene.remove(this.measureLine);
+            if (this.measureLine.geometry) this.measureLine.geometry.dispose();
+            if (this.measureLine.material) this.measureLine.material.dispose();
             this.measureLine = null;
         }
         const res = document.getElementById('measure-result');
@@ -1353,9 +1382,13 @@ class ModelPeekViewer {
         if (!this.currentModel) return;
         this.currentModel.traverse((child) => {
             if (child.isMesh && child.material) {
-                child.material.clippingPlanes = planes;
-                child.material.clipShadows = true;
-                child.material.needsUpdate = true;
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((mat) => {
+                    if (!mat) return;
+                    mat.clippingPlanes = planes;
+                    mat.clipShadows = true;
+                    mat.needsUpdate = true;
+                });
             }
         });
         this.requestRender();
@@ -1413,9 +1446,15 @@ class ModelPeekViewer {
     showToast(msg) {
         const toast = document.getElementById('toast');
         if (toast) {
-            toast.innerText = msg;
+            toast.textContent = msg;
             toast.style.display = 'block';
-            setTimeout(() => { toast.style.display = 'none'; }, 3500);
+            if (this._toastTimer) {
+                clearTimeout(this._toastTimer);
+            }
+            this._toastTimer = setTimeout(() => {
+                toast.style.display = 'none';
+                this._toastTimer = null;
+            }, 3500);
         }
     }
 
@@ -1493,11 +1532,17 @@ class ModelPeekViewer {
     }
 
     selectComponent(id) {
+        const t = I18N[this.lang || 'zh'];
         if (this.selectedComponentId === id) {
             this.selectedComponentId = null;
             this.clearHighlight();
             const statusEl = document.getElementById('tree-status');
-            if (statusEl) statusEl.innerHTML = '<span>点击部件选中高亮，点眼睛切换可见性</span>';
+            if (statusEl) {
+                statusEl.textContent = '';
+                const sp = document.createElement('span');
+                sp.textContent = t.tree_status;
+                statusEl.appendChild(sp);
+            }
             this.buildModelTreeUI();
             return;
         }
@@ -1513,7 +1558,14 @@ class ModelPeekViewer {
             const compBBox = new THREE.Box3().setFromObject(comp.object);
             const compSize = new THREE.Vector3();
             compBBox.getSize(compSize);
-            statusEl.innerHTML = `<span>选中: <b>${comp.name}</b> (${compSize.x.toFixed(1)}×${compSize.y.toFixed(1)}×${compSize.z.toFixed(1)}mm)</span>`;
+            statusEl.textContent = '';
+            const sp = document.createElement('span');
+            sp.appendChild(document.createTextNode('选中: '));
+            const b = document.createElement('b');
+            b.textContent = comp.name;
+            sp.appendChild(b);
+            sp.appendChild(document.createTextNode(` (${compSize.x.toFixed(1)}×${compSize.y.toFixed(1)}×${compSize.z.toFixed(1)}mm)`));
+            statusEl.appendChild(sp);
         }
 
         this.buildModelTreeUI();
@@ -1553,14 +1605,20 @@ class ModelPeekViewer {
         this.selectedComponentId = null;
         this.clearHighlight();
         const statusEl = document.getElementById('tree-status');
-        if (statusEl) statusEl.innerHTML = '<span>已恢复所有零部件显示</span>';
+        if (statusEl) {
+            statusEl.textContent = '';
+            const sp = document.createElement('span');
+            sp.textContent = '已恢复所有零部件显示';
+            statusEl.appendChild(sp);
+        }
         this.buildModelTreeUI();
         this.requestRender();
     }
 
     setTheme(themeName) {
         this.currentTheme = themeName;
-        document.body.className = themeName;
+        document.body.classList.remove('theme-dark', 'theme-blueprint', 'theme-studio', 'theme-grid');
+        document.body.classList.add(themeName);
         if (themeName === 'theme-studio') {
             if (this.gridHelper && this.gridHelper.material) this.gridHelper.material.color.setHex(0xaaaaaa);
             if (this.ambientLight) this.ambientLight.intensity = 0.9;
@@ -1796,7 +1854,20 @@ class ModelPeekViewer {
         setText('btn-dimensions', t.dimensions);
         setText('btn-measure', t.measure);
         setText('btn-section', t.section);
-        this.updateModeLabels();
+
+        const themeSelect = document.getElementById('theme-selector');
+        if (themeSelect && themeSelect.options) {
+            const themeLabels = {
+                'theme-dark': t.theme_dark,
+                'theme-blueprint': t.theme_blueprint,
+                'theme-studio': t.theme_studio,
+                'theme-grid': t.theme_grid
+            };
+            for (let i = 0; i < themeSelect.options.length; i++) {
+                const opt = themeSelect.options[i];
+                if (themeLabels[opt.value]) opt.textContent = themeLabels[opt.value];
+            }
+        }
 
         const measureTitle = document.querySelector('#measure-bar .tool-title');
         if (measureTitle) measureTitle.innerText = t.measure_title;
@@ -1814,7 +1885,12 @@ class ModelPeekViewer {
         const searchInput = document.getElementById('tree-search-input');
         if (searchInput) searchInput.placeholder = t.tree_search_placeholder;
         const treeStatus = document.getElementById('tree-status');
-        if (treeStatus && !this.selectedComponentId) treeStatus.innerHTML = `<span>${t.tree_status}</span>`;
+        if (treeStatus && !this.selectedComponentId) {
+            treeStatus.textContent = '';
+            const sp = document.createElement('span');
+            sp.textContent = t.tree_status;
+            treeStatus.appendChild(sp);
+        }
 
         const statLabels = document.querySelectorAll('#info-panel .stat-label');
         if (statLabels.length >= 3) {
@@ -1822,6 +1898,9 @@ class ModelPeekViewer {
             statLabels[1].innerText = t.verts_label;
             statLabels[2].innerText = t.faces_label;
         }
+
+        // Apply 2D/3D specific labels AFTER default 3D labels so 2D mode titles are preserved
+        this.updateModeLabels();
 
         const loaderText = document.getElementById('loader-text');
         if (loaderText && (loaderText.innerText.includes('解析') || loaderText.innerText.includes('Loading'))) {

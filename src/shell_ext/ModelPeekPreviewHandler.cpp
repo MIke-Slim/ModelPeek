@@ -77,19 +77,28 @@ std::wstring ModelPeekPreviewHandler::GetFileNamePart(const std::wstring& filePa
 }
 
 std::wstring ModelPeekPreviewHandler::UrlEncodePath(const std::wstring& input, bool normalizeSlashes) {
-    std::wstringstream ss;
+    if (input.empty()) return L"";
+    int utf8Len = WideCharToMultiByte(CP_UTF8, 0, input.c_str(), (int)input.size(), NULL, 0, NULL, NULL);
+    if (utf8Len <= 0) return L"";
+    std::string utf8(utf8Len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, input.c_str(), (int)input.size(), &utf8[0], utf8Len, NULL, NULL);
+
     static const WCHAR hexDigits[] = L"0123456789ABCDEF";
-    for (WCHAR c : input) {
-        if (normalizeSlashes && c == L'\\') {
-            ss << L'/';
-        } else if (c == L' ' || c == L'#' || c == L'%' || c == L'&' || c == L'+' || c == L'?' || c == L'=') {
-            unsigned int code = (unsigned int)(c & 0xFF);
-            ss << L'%' << hexDigits[(code >> 4) & 0xF] << hexDigits[code & 0xF];
+    std::wstring out;
+    out.reserve(utf8.size() * 2);
+    for (unsigned char b : utf8) {
+        if (normalizeSlashes && b == '\\') {
+            out.push_back(L'/');
+        } else if ((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') ||
+                   b == '-' || b == '_' || b == '.' || b == '~' || (normalizeSlashes && b == '/')) {
+            out.push_back((WCHAR)b);
         } else {
-            ss << c;
+            out.push_back(L'%');
+            out.push_back(hexDigits[(b >> 4) & 0xF]);
+            out.push_back(hexDigits[b & 0xF]);
         }
     }
-    return ss.str();
+    return out;
 }
 
 std::wstring ModelPeekPreviewHandler::JsonEscapeString(const std::wstring& input) {
@@ -472,6 +481,66 @@ std::wstring ModelPeekPreviewHandler::GetViewerHtmlPath() {
     return viewerPath;
 }
 
+std::wstring ModelPeekPreviewHandler::GetPreviewCacheDir() {
+    std::wstring lowDir = GetLocalLowDir();
+    if (lowDir.empty()) return L"";
+    std::wstring cacheDir = lowDir + L"\\cache\\preview_mesh";
+    CreateDirectoryW((lowDir + L"\\cache").c_str(), NULL);
+    CreateDirectoryW(cacheDir.c_str(), NULL);
+    return cacheDir;
+}
+
+bool ModelPeekPreviewHandler::MapFolderToVirtualHost(LPCWSTR hostName, const std::wstring& folderPath) {
+    if (!m_webview || !hostName || folderPath.empty()) return false;
+    ICoreWebView2_3* wv3 = nullptr;
+    HRESULT hr = m_webview->QueryInterface(IID_ICoreWebView2_3, (void**)&wv3);
+    if (FAILED(hr) || !wv3) {
+        LogTrace(L"QueryInterface(IID_ICoreWebView2_3) FAILED hr=" + std::to_wstring(hr));
+        return false;
+    }
+    hr = wv3->SetVirtualHostNameToFolderMapping(
+        hostName,
+        folderPath.c_str(),
+        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW
+    );
+    wv3->Release();
+    if (FAILED(hr)) {
+        LogTrace(std::wstring(L"SetVirtualHostNameToFolderMapping FAILED host=") + hostName + L" hr=" + std::to_wstring(hr));
+        return false;
+    }
+    return true;
+}
+
+std::wstring ModelPeekPreviewHandler::MapFileToVirtualUrl(const std::wstring& filePath) {
+    if (filePath.empty()) return L"";
+    size_t pos = filePath.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) return L"";
+
+    std::wstring dirPath = filePath.substr(0, pos);
+    if (dirPath.size() == 2 && dirPath[1] == L':') {
+        dirPath.push_back(L'\\');
+    }
+    std::wstring fileName = filePath.substr(pos + 1);
+
+    std::wstring cacheDir = GetPreviewCacheDir();
+    auto stripSlash = [](std::wstring p) {
+        while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) p.pop_back();
+        return p;
+    };
+
+    std::wstring hostName = L"model.modelpeek.local";
+    if (!cacheDir.empty() && _wcsicmp(stripSlash(dirPath).c_str(), stripSlash(cacheDir).c_str()) == 0) {
+        hostName = L"cache.modelpeek.local";
+        MapFolderToVirtualHost(hostName.c_str(), cacheDir);
+    } else {
+        if (!MapFolderToVirtualHost(hostName.c_str(), dirPath)) {
+            return L"";
+        }
+    }
+
+    return L"https://" + hostName + L"/" + UrlEncodePath(fileName, false);
+}
+
 std::wstring ModelPeekPreviewHandler::GetPreviewCachePath(const std::wstring& filePath, bool& outNeedsConversion) {
     std::wstring ext = GetLowerExt(filePath);
     bool isCadBrep = (ext == L".step" || ext == L".stp" || ext == L".iges" || ext == L".igs" || ext == L".brep" || ext == L".brp");
@@ -480,15 +549,11 @@ std::wstring ModelPeekPreviewHandler::GetPreviewCachePath(const std::wstring& fi
         return filePath;
     }
 
-    std::wstring lowDir = GetLocalLowDir();
-    if (lowDir.empty()) {
+    std::wstring cacheDir = GetPreviewCacheDir();
+    if (cacheDir.empty()) {
         outNeedsConversion = false;
         return filePath;
     }
-
-    std::wstring cacheDir = lowDir + L"\\cache\\preview_mesh";
-    CreateDirectoryW((lowDir + L"\\cache").c_str(), NULL);
-    CreateDirectoryW(cacheDir.c_str(), NULL);
 
     WIN32_FILE_ATTRIBUTE_DATA fad = {0};
     uint64_t lastWrite = 0;
@@ -673,14 +738,24 @@ DWORD WINAPI ModelPeekPreviewHandler::ConversionThreadProc(LPVOID lpParam) {
 void ModelPeekPreviewHandler::NavigateToViewer(const std::wstring& modelPath, const std::wstring& displayName, bool loadingOnly) {
     if (!m_webview) return;
 
-    std::wstring viewerPath = GetViewerHtmlPath();
+    std::wstring viewerHtml = GetViewerHtmlPath();
+    size_t sep = viewerHtml.find_last_of(L"\\/");
+    if (sep != std::wstring::npos) {
+        MapFolderToVirtualHost(L"viewer.modelpeek.local", viewerHtml.substr(0, sep));
+    }
+
     std::wstringstream url;
-    url << L"file:///" << UrlEncodePath(viewerPath, true);
+    url << L"https://viewer.modelpeek.local/index.html";
     if (loadingOnly) {
         url << L"?loading=1&name=" << UrlEncodePath(displayName, false);
     } else {
-        url << L"?file=" << UrlEncodePath(modelPath, true)
-            << L"&name=" << UrlEncodePath(displayName, false);
+        std::wstring virtualModelUrl = MapFileToVirtualUrl(modelPath);
+        if (virtualModelUrl.empty()) {
+            url << L"?loading=0&name=" << UrlEncodePath(displayName, false);
+        } else {
+            url << L"?file=" << UrlEncodePath(virtualModelUrl, false)
+                << L"&name=" << UrlEncodePath(displayName, false);
+        }
     }
 
     m_navCompleted = false;
@@ -691,16 +766,13 @@ void ModelPeekPreviewHandler::NavigateToViewer(const std::wstring& modelPath, co
 void ModelPeekPreviewHandler::DeliverModelToViewer(const std::wstring& modelPath, const std::wstring& displayName) {
     if (!m_webview) return;
 
-    std::wstring normalizedPath = modelPath;
-    for (auto& c : normalizedPath) {
-        if (c == L'\\') c = L'/';
-    }
+    std::wstring virtualModelUrl = modelPath.empty() ? L"" : MapFileToVirtualUrl(modelPath);
 
     std::wstringstream json;
-    if (normalizedPath.empty()) {
+    if (virtualModelUrl.empty()) {
         json << L"{\"action\":\"error\",\"name\":\"" << JsonEscapeString(displayName) << L"\"}";
     } else {
-        json << L"{\"action\":\"load\",\"path\":\"" << JsonEscapeString(normalizedPath)
+        json << L"{\"action\":\"load\",\"path\":\"" << JsonEscapeString(virtualModelUrl)
              << L"\",\"name\":\"" << JsonEscapeString(displayName) << L"\"}";
     }
     m_webview->PostWebMessageAsString(json.str().c_str());
@@ -766,8 +838,6 @@ bool ModelPeekPreviewHandler::InitWebView2() {
     CreateDirectoryW(userDataFolder.c_str(), NULL);
 
     SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        L"--allow-file-access-from-files "
-        L"--disable-web-security "
         L"--disable-features=msSmartScreenProtection,msEdgePasswordManager,msDownloadsHub,CalculateNativeWinOcclusion,OptimizationHints "
         L"--disable-background-networking "
         L"--disable-component-update "
@@ -801,6 +871,18 @@ bool ModelPeekPreviewHandler::InitWebView2() {
             m_controller = controller;
             m_controller->AddRef();
             m_controller->get_CoreWebView2(&m_webview);
+
+            if (m_webview) {
+                std::wstring viewerHtml = GetViewerHtmlPath();
+                size_t sep = viewerHtml.find_last_of(L"\\/");
+                if (sep != std::wstring::npos) {
+                    MapFolderToVirtualHost(L"viewer.modelpeek.local", viewerHtml.substr(0, sep));
+                }
+                std::wstring cacheDir = GetPreviewCacheDir();
+                if (!cacheDir.empty()) {
+                    MapFolderToVirtualHost(L"cache.modelpeek.local", cacheDir);
+                }
+            }
 
             RECT clientRc = {0};
             GetClientRect(m_hwndPreview, &clientRc);
@@ -852,7 +934,9 @@ bool ModelPeekPreviewHandler::InitWebView2() {
                     }
                     return S_OK;
                 };
-                m_webview->add_NavigationCompleted(MakeNavigationCompletedHandler(onNavCompleted), &m_navCompletedToken);
+                auto* navHandler = MakeNavigationCompletedHandler(onNavCompleted);
+                m_webview->add_NavigationCompleted(navHandler, &m_navCompletedToken);
+                navHandler->Release();
             }
 
             // Forward Explorer-level accelerator keys when preview pane does have focus
@@ -880,7 +964,9 @@ bool ModelPeekPreviewHandler::InitWebView2() {
                 }
                 return S_OK;
             };
-            m_controller->add_AcceleratorKeyPressed(MakeAcceleratorKeyPressedHandler(onAccelKey), &m_accelKeyToken);
+            auto* accelHandler = MakeAcceleratorKeyPressedHandler(onAccelKey);
+            m_controller->add_AcceleratorKeyPressed(accelHandler, &m_accelKeyToken);
+            accelHandler->Release();
 
             // Handle Tab / Shift+Tab focus traversal back to Explorer
             auto onMoveFocus = [this](ICoreWebView2Controller* /*sender*/, ICoreWebView2MoveFocusRequestedEventArgs* args) -> HRESULT {
@@ -897,14 +983,18 @@ bool ModelPeekPreviewHandler::InitWebView2() {
                 }
                 return S_OK;
             };
-            m_controller->add_MoveFocusRequested(MakeMoveFocusRequestedHandler(onMoveFocus), &m_moveFocusToken);
+            auto* moveFocusHandler = MakeMoveFocusRequestedHandler(onMoveFocus);
+            m_controller->add_MoveFocusRequested(moveFocusHandler, &m_moveFocusToken);
+            moveFocusHandler->Release();
 
             StartPreviewLoad(reqId, m_filePath);
             this->Release();
             return S_OK;
         };
 
-        HRESULT hrCtrl = env->CreateCoreWebView2Controller(m_hwndPreview, MakeControllerHandler(onControllerCreated));
+        auto* ctrlHandler = MakeControllerHandler(onControllerCreated);
+        HRESULT hrCtrl = env->CreateCoreWebView2Controller(m_hwndPreview, ctrlHandler);
+        ctrlHandler->Release();
         if (FAILED(hrCtrl)) {
             m_isInitializingWebView = false;
             this->Release();
@@ -947,10 +1037,12 @@ bool ModelPeekPreviewHandler::InitWebView2() {
         return hrCtrl;
     };
 
+    auto* envHandler = MakeEnvHandler(onEnvCreated);
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr, userDataFolder.c_str(), nullptr,
-        MakeEnvHandler(onEnvCreated)
+        envHandler
     );
+    envHandler->Release();
     if (FAILED(hr)) {
         m_isInitializingWebView = false;
         this->Release();

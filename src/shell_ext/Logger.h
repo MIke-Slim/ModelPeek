@@ -6,50 +6,44 @@
 #include <cstdio>
 
 inline std::wstring GetLocalLowDir() {
-    static std::wstring s_dir;
-    static bool s_initialized = false;
-    if (s_initialized) return s_dir;
-    s_initialized = true;
-
-    PWSTR path = NULL;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, NULL, &path)) && path) {
-        s_dir = std::wstring(path) + L"\\ModelPeek";
-        CoTaskMemFree(path);
-        CreateDirectoryW(s_dir.c_str(), NULL);
-        return s_dir;
-    }
-    WCHAR userProfile[MAX_PATH];
-    if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH)) {
-        s_dir = std::wstring(userProfile) + L"\\AppData\\LocalLow\\ModelPeek";
-        CreateDirectoryW(s_dir.c_str(), NULL);
-        return s_dir;
-    }
+    static const std::wstring s_dir = []() -> std::wstring {
+        PWSTR path = NULL;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppDataLow, 0, NULL, &path)) && path) {
+            std::wstring dir = std::wstring(path) + L"\\ModelPeek";
+            CoTaskMemFree(path);
+            CreateDirectoryW(dir.c_str(), NULL);
+            return dir;
+        }
+        WCHAR userProfile[MAX_PATH] = {0};
+        if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH)) {
+            std::wstring dir = std::wstring(userProfile) + L"\\AppData\\LocalLow\\ModelPeek";
+            CreateDirectoryW(dir.c_str(), NULL);
+            return dir;
+        }
+        return L"";
+    }();
     return s_dir;
 }
 
 inline bool IsDebugLoggingEnabled() {
-    static int s_enabled = -1;
-    if (s_enabled != -1) return s_enabled == 1;
-
-    WCHAR envBuf[16] = {0};
-    DWORD n = GetEnvironmentVariableW(L"MODELPEEK_DEBUG", envBuf, 16);
-    if (n > 0 && envBuf[0] == L'1') {
-        s_enabled = 1;
-        return true;
-    }
-
-    std::wstring dir = GetLocalLowDir();
-    if (!dir.empty()) {
-        std::wstring flagFile = dir + L"\\debug.flag";
-        DWORD attr = GetFileAttributesW(flagFile.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            s_enabled = 1;
+    static const bool s_enabled = []() -> bool {
+        WCHAR envBuf[16] = {0};
+        DWORD n = GetEnvironmentVariableW(L"MODELPEEK_DEBUG", envBuf, 16);
+        if (n > 0 && envBuf[0] == L'1') {
             return true;
         }
-    }
 
-    s_enabled = 0;
-    return false;
+        std::wstring dir = GetLocalLowDir();
+        if (!dir.empty()) {
+            std::wstring flagFile = dir + L"\\debug.flag";
+            DWORD attr = GetFileAttributesW(flagFile.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                return true;
+            }
+        }
+        return false;
+    }();
+    return s_enabled;
 }
 
 inline void LogTrace(const std::wstring& msg) {

@@ -1,4 +1,7 @@
 # ModelPeek Automated Build Script
+param(
+    [switch]$NoRegister
+)
 $ErrorActionPreference = "Stop"
 
 Write-Host "=========================================" -ForegroundColor Cyan
@@ -27,7 +30,7 @@ if (Test-Path "$Root\dist\ModelPeekExtension.dll") {
 }
 
 # 1. Build ModelPeekExtension.dll
-Write-Host "[1/4] Compiling ModelPeekExtension.dll..." -ForegroundColor Yellow
+Write-Host "[1/5] Compiling ModelPeekExtension.dll..." -ForegroundColor Yellow
 & $Gxx -shared -O2 -march=x86-64 -std=c++20 -DUNICODE -D_UNICODE `
     -I "$Root\src\shell_ext" -I "$Root\src\shell_ext\webview2" `
     "$Root\src\shell_ext\DllMain.cpp" `
@@ -45,7 +48,7 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "  -> Success: dist\ModelPeekExtension.dll" -ForegroundColor Green
 
 # 2. Build ModelPeekWorker.exe
-Write-Host "[2/3] Compiling ModelPeekWorker.exe..." -ForegroundColor Yellow
+Write-Host "[2/5] Compiling ModelPeekWorker.exe..." -ForegroundColor Yellow
 & $Gxx -O2 -march=x86-64 `
     "$Root\src\worker\main.cpp" `
     -o "$Root\dist\ModelPeekWorker.exe" `
@@ -58,7 +61,7 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "  -> Success: dist\ModelPeekWorker.exe" -ForegroundColor Green
 
 # 3. Build ModelPeekSettings.exe (GUI Control Panel)
-Write-Host "[3/4] Compiling ModelPeekSettings.exe..." -ForegroundColor Yellow
+Write-Host "[3/5] Compiling ModelPeekSettings.exe..." -ForegroundColor Yellow
 & $Gxx -O2 -march=x86-64 -mwindows -municode -std=c++20 `
     "$Root\src\settings\main.cpp" `
     -o "$Root\dist\ModelPeekSettings.exe" `
@@ -75,7 +78,7 @@ Write-Host "[4/5] Compiling ModelPeekUninstall.exe..." -ForegroundColor Yellow
 & $Gxx -O2 -march=x86-64 -mwindows -municode -std=c++20 `
     "$Root\src\installer\uninstaller.cpp" `
     -o "$Root\dist\ModelPeekUninstall.exe" `
-    -lcomctl32 -lshlwapi -lshell32 -ladvapi32 -lole32 -static-libgcc -static-libstdc++
+    -lcomctl32 -lshlwapi -lshell32 -ladvapi32 -lole32 -luuid -static-libgcc -static-libstdc++
 
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Failed to build ModelPeekUninstall.exe"
@@ -90,8 +93,17 @@ Copy-Item -Recurse -Force "$Root\src\viewer\*" "$Root\dist\viewer"
 Copy-Item -Force "$Root\src\worker\cad_processor.py" "$Root\dist\cad_processor.py"
 Write-Host "  -> Success: dist\viewer and cad_processor.py updated" -ForegroundColor Green
 
-# 6. Re-register ModelPeekExtension.dll
-regsvr32.exe /s "$Root\dist\ModelPeekExtension.dll"
+# 6. Re-register ModelPeekExtension.dll (unless -NoRegister specified)
+if (-not $NoRegister) {
+    $regProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList "/s `"$Root\dist\ModelPeekExtension.dll`"" -Wait -PassThru -NoNewWindow
+    if ($regProc.ExitCode -ne 0) {
+        Write-Warning "regsvr32 returned exit code $($regProc.ExitCode). Run elevated if HKLM registration is required."
+    } else {
+        Write-Host "  -> Success: ModelPeekExtension.dll registered" -ForegroundColor Green
+    }
+} else {
+    Write-Host "  -> Skipped COM registration (-NoRegister)" -ForegroundColor DarkGray
+}
 
 Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host "ModelPeek Build Completed Successfully!" -ForegroundColor Green

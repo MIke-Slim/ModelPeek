@@ -218,20 +218,19 @@ STDMETHODIMP ModelPeekThumbnailProvider::Initialize(IStream *pStream, DWORD /*gr
 }
 
 std::wstring ModelPeekThumbnailProvider::GetCacheDirectory() {
-    static std::wstring s_cacheDir;
-    static bool s_initialized = false;
-    if (s_initialized) return s_cacheDir;
-    s_initialized = true;
-
-    WCHAR appData[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, appData))) {
-        std::wstring base = std::wstring(appData) + L"\\ModelPeek";
-        std::wstring cache = base + L"\\cache";
-        s_cacheDir = cache + L"\\thumbnails";
-        CreateDirectoryW(base.c_str(), NULL);
-        CreateDirectoryW(cache.c_str(), NULL);
-        CreateDirectoryW(s_cacheDir.c_str(), NULL);
-    }
+    static const std::wstring s_cacheDir = []() -> std::wstring {
+        WCHAR appData[MAX_PATH] = {0};
+        if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, appData))) {
+            std::wstring base = std::wstring(appData) + L"\\ModelPeek";
+            std::wstring cache = base + L"\\cache";
+            std::wstring thumbs = cache + L"\\thumbnails";
+            CreateDirectoryW(base.c_str(), NULL);
+            CreateDirectoryW(cache.c_str(), NULL);
+            CreateDirectoryW(thumbs.c_str(), NULL);
+            return thumbs;
+        }
+        return L"";
+    }();
     return s_cacheDir;
 }
 

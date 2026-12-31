@@ -8,10 +8,20 @@ import zipfile
 import re
 import xml.etree.ElementTree as ET
 
-# Attempt to load FreeCAD / OpenCASCADE modules
-for p in [r"D:\SoftWare2\FreeCAD 1.1\bin", r"D:\SoftWare2\FreeCAD 1.1\lib",
-          os.path.join(os.path.dirname(__file__), "..", "occt", "bin"),
-          os.path.join(os.path.dirname(__file__), "..", "occt", "lib")]:
+# Attempt to load FreeCAD / OpenCASCADE modules via optional env var or bundled occt dir
+_extra_paths = [
+    os.path.join(os.path.dirname(__file__), "..", "occt", "bin"),
+    os.path.join(os.path.dirname(__file__), "..", "occt", "lib")
+]
+_fc_bin = os.environ.get("FREECAD_BIN")
+if _fc_bin:
+    _extra_paths.insert(0, _fc_bin)
+_fc_home = os.environ.get("FREECAD_HOME")
+if _fc_home:
+    _extra_paths.insert(0, os.path.join(_fc_home, "lib"))
+    _extra_paths.insert(0, os.path.join(_fc_home, "bin"))
+
+for p in _extra_paths:
     if os.path.exists(p) and p not in sys.path:
         sys.path.insert(0, p)
 
@@ -72,7 +82,7 @@ def write_stl(out_path, triangles, max_tris=250000):
     if len(triangles) > max_tris:
         step = max(1, len(triangles) // max_tris)
         triangles = triangles[::step]
-    tmp_path = out_path + ".part"
+    tmp_path = f"{out_path}.{os.getpid()}.part"
     try:
         header = b"ModelPeek Multi-Format STL Converter".ljust(80, b'\0')
         with open(tmp_path, 'wb') as f:
@@ -342,21 +352,23 @@ def convert_cad_to_stl(cad_path, out_stl_path, deflection=0.1, max_tris=250000):
 
     return convert_cad_fallback_to_stl(cad_path, out_stl_path)
 
-# 1. 3MF Converter
+# 1. 3MF Converter (per-mesh local vertex tables to support multi-object files)
 def convert_3mf_to_stl(in_path, out_stl_path):
     triangles = []
     with zipfile.ZipFile(in_path, 'r') as z:
         for name in z.namelist():
             if name.endswith('.model'):
                 root = ET.fromstring(z.read(name))
-                verts = []
-                for v in root.findall('.//{*}vertex'):
-                    verts.append((float(v.attrib['x']), float(v.attrib['y']), float(v.attrib['z'])))
-                for t in root.findall('.//{*}triangle'):
-                    v1, v2, v3 = int(t.attrib['v1']), int(t.attrib['v2']), int(t.attrib['v3'])
-                    if v1 < len(verts) and v2 < len(verts) and v3 < len(verts):
-                        p1, p2, p3 = verts[v1], verts[v2], verts[v3]
-                        triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
+                for mesh_el in root.findall('.//{*}mesh'):
+                    verts = []
+                    for v in mesh_el.findall('.//{*}vertex'):
+                        verts.append((float(v.attrib['x']), float(v.attrib['y']), float(v.attrib['z'])))
+                    n_verts = len(verts)
+                    for t in mesh_el.findall('.//{*}triangle'):
+                        v1, v2, v3 = int(t.attrib['v1']), int(t.attrib['v2']), int(t.attrib['v3'])
+                        if 0 <= v1 < n_verts and 0 <= v2 < n_verts and 0 <= v3 < n_verts:
+                            p1, p2, p3 = verts[v1], verts[v2], verts[v3]
+                            triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
     return write_stl(out_stl_path, triangles, max_tris=200000)
 
 # 2. GLTF / GLB Converter
@@ -374,20 +386,25 @@ def convert_gltf_glb_to_stl(in_path, out_stl_path):
     else:
         with open(in_path, 'r', encoding='utf-8') as f:
             jdata = json.load(f)
-        base_dir = os.path.dirname(in_path)
+        base_dir = os.path.realpath(os.path.dirname(os.path.abspath(in_path)))
         buffers = []
         for b in jdata.get('buffers', []):
             uri = b.get('uri', '')
             if uri.startswith('data:'):
                 buffers.append(base64.b64decode(uri.split(',', 1)[1]))
-            else:
-                bin_path = os.path.join(base_dir, uri)
-                if os.path.exists(bin_path):
-                    with open(bin_path, 'rb') as bf:
-                        buffers.append(bf.read())
-                else:
+            elif uri and not uri.startswith(('http://', 'https://', 'file://')) and not os.path.isabs(uri):
+                candidate = os.path.realpath(os.path.join(base_dir, uri))
+                try:
+                    if os.path.commonpath([base_dir, candidate]) == base_dir and os.path.isfile(candidate):
+                        with open(candidate, 'rb') as bf:
+                            buffers.append(bf.read())
+                    else:
+                        buffers.append(b'')
+                except ValueError:
                     buffers.append(b'')
-        get_buf = lambda idx: buffers[idx] if idx < len(buffers) else b''
+            else:
+                buffers.append(b'')
+        get_buf = lambda idx: buffers[idx] if 0 <= idx < len(buffers) else b''
 
     accessors = jdata.get('accessors', [])
     bufferViews = jdata.get('bufferViews', [])
@@ -400,10 +417,17 @@ def convert_gltf_glb_to_stl(in_path, out_stl_path):
             pos_bv = bufferViews[pos_acc['bufferView']]
             pos_buf = get_buf(pos_bv.get('buffer', 0))
             pos_offset = pos_bv.get('byteOffset', 0) + pos_acc.get('byteOffset', 0)
+            pos_stride = pos_bv.get('byteStride', 12) or 12
+            if pos_stride < 12:
+                continue
             verts = []
             for i in range(pos_acc['count']):
-                verts.append(struct.unpack_from('<3f', pos_buf, pos_offset + i * 12))
+                off = pos_offset + i * pos_stride
+                if off + 12 > len(pos_buf):
+                    break
+                verts.append(struct.unpack_from('<3f', pos_buf, off))
 
+            n_verts = len(verts)
             idx_acc_idx = prim.get('indices')
             if idx_acc_idx is not None:
                 idx_acc = accessors[idx_acc_idx]
@@ -416,13 +440,18 @@ def convert_gltf_glb_to_stl(in_path, out_stl_path):
                 fmt = '<H' if ctype == 5123 else ('<I' if ctype == 5125 else '<B')
                 step = 2 if ctype == 5123 else (4 if ctype == 5125 else 1)
                 for i in range(icount):
-                    val, = struct.unpack_from(fmt, idx_buf, idx_offset + i * step)
+                    off = idx_offset + i * step
+                    if off + step > len(idx_buf):
+                        break
+                    val, = struct.unpack_from(fmt, idx_buf, off)
                     indices.append(val)
-                for i in range(0, len(indices), 3):
-                    p1, p2, p3 = verts[indices[i]], verts[indices[i+1]], verts[indices[i+2]]
-                    triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
+                for i in range(0, len(indices) - 2, 3):
+                    a, b, c = indices[i], indices[i+1], indices[i+2]
+                    if 0 <= a < n_verts and 0 <= b < n_verts and 0 <= c < n_verts:
+                        p1, p2, p3 = verts[a], verts[b], verts[c]
+                        triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
             else:
-                for i in range(0, len(verts), 3):
+                for i in range(0, n_verts - 2, 3):
                     p1, p2, p3 = verts[i], verts[i+1], verts[i+2]
                     triangles.append((calc_normal(p1, p2, p3), p1, p2, p3))
 
@@ -498,11 +527,19 @@ def convert_3ds_to_stl(in_path, out_stl_path):
                     p += 1
                 parse_chunks(p + 1, c_end)
             elif cid == 0x4110:
+                if offset + 8 > c_end:
+                    break
                 nv, = struct.unpack('<H', data[offset+6:offset+8])
-                cur_verts = [struct.unpack('<3f', data[offset+8+i*12:offset+8+(i+1)*12]) for i in range(nv)]
+                if offset + 8 + nv * 12 <= c_end:
+                    cur_verts = [struct.unpack('<3f', data[offset+8+i*12:offset+8+(i+1)*12]) for i in range(nv)]
+                else:
+                    cur_verts = []
             elif cid == 0x4120:
+                if offset + 8 > c_end:
+                    break
                 nf, = struct.unpack('<H', data[offset+6:offset+8])
-                for i in range(nf):
+                max_nf = min(nf, max(0, (c_end - (offset + 8)) // 8))
+                for i in range(max_nf):
                     a, b, c, _ = struct.unpack('<4H', data[offset+8+i*8:offset+8+(i+1)*8])
                     if a < len(cur_verts) and b < len(cur_verts) and c < len(cur_verts):
                         p1, p2, p3 = cur_verts[a], cur_verts[b], cur_verts[c]

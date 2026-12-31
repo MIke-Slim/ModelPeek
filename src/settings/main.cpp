@@ -16,6 +16,9 @@
 #include <sstream>
 #include <iomanip>
 
+#include <set>
+#include <cwctype>
+
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "shell32.lib")
@@ -131,11 +134,102 @@ bool IsFormatRegistered(const std::wstring& ext) {
     return false;
 }
 
+static DWORD RunSystemTool(LPCWSTR toolName, const std::wstring& args, DWORD timeoutMs = 10000) {
+    WCHAR sysDir[MAX_PATH] = {0};
+    UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 1;
+
+    std::wstring exePath = std::wstring(sysDir) + L"\\" + toolName;
+    std::wstring cmdStr = L"\"" + exePath + L"\"";
+    if (!args.empty()) cmdStr += L" " + args;
+    std::vector<WCHAR> cmdLine(cmdStr.begin(), cmdStr.end());
+    cmdLine.push_back(L'\0');
+
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+
+    if (!CreateProcessW(exePath.c_str(), cmdLine.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        return GetLastError();
+    }
+    DWORD waitRes = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+    } else {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return exitCode;
+}
+
+static bool IsSupportedModelExt(const std::wstring& fileName) {
+    size_t dot = fileName.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring ext = fileName.substr(dot);
+    for (auto& c : ext) c = towlower(c);
+    for (const auto& fmt : g_formats) {
+        if (ext == fmt.ext) return true;
+    }
+    return false;
+}
+
+static void RemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR expectedClsid) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        WCHAR val[128] = {0};
+        DWORD sz = sizeof(val);
+        LONG res = RegQueryValueExW(hKey, NULL, NULL, NULL, (LPBYTE)val, &sz);
+        RegCloseKey(hKey);
+        if (res == ERROR_SUCCESS && _wcsicmp(val, expectedClsid) == 0) {
+            RegDeleteTreeW(root, keyPath.c_str());
+        }
+    }
+}
+
+static std::vector<std::wstring> CollectProgIdsForExt(const std::wstring& ext) {
+    std::set<std::wstring> uniquePids;
+    auto queryVal = [&](HKEY hR, const std::wstring& kPath, LPCWSTR vName) {
+        HKEY hK = NULL;
+        if (RegOpenKeyExW(hR, kPath.c_str(), 0, KEY_READ, &hK) == ERROR_SUCCESS) {
+            WCHAR val[256] = {0};
+            DWORD sz = sizeof(val);
+            if (RegQueryValueExW(hK, vName, NULL, NULL, (LPBYTE)val, &sz) == ERROR_SUCCESS && val[0] != L'\0') {
+                uniquePids.insert(val);
+            }
+            RegCloseKey(hK);
+        }
+    };
+
+    std::wstring classesExt = L"Software\\Classes\\" + ext;
+    queryVal(HKEY_CURRENT_USER, classesExt, NULL);
+    queryVal(HKEY_LOCAL_MACHINE, classesExt, NULL);
+    queryVal(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + ext + L"\\UserChoice", L"ProgId");
+
+    HKEY hOpenWith = NULL;
+    std::wstring owPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + ext + L"\\OpenWithProgids";
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, owPath.c_str(), 0, KEY_READ, &hOpenWith) == ERROR_SUCCESS) {
+        DWORD idx = 0;
+        WCHAR vName[256] = {0};
+        DWORD vLen = 256;
+        while (RegEnumValueW(hOpenWith, idx++, vName, &vLen, NULL, NULL, NULL, NULL) == ERROR_SUCCESS) {
+            if (vLen > 0) uniquePids.insert(vName);
+            vLen = 256;
+        }
+        RegCloseKey(hOpenWith);
+    }
+
+    return std::vector<std::wstring>(uniquePids.begin(), uniquePids.end());
+}
+
 bool SetFormatRegistration(const std::wstring& ext, bool enable) {
     HKEY root = IsRunAsAdmin() ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
     std::wstring baseKey = L"Software\\Classes\\" + ext;
     std::wstring thumbSub = baseKey + L"\\ShellEx\\" + CLSID_THUMB_KEY;
     std::wstring prevSub  = baseKey + L"\\ShellEx\\" + CLSID_PREV_KEY;
+    std::vector<std::wstring> progIds = CollectProgIdsForExt(ext);
 
     if (enable) {
         HKEY hKey;
@@ -147,21 +241,41 @@ bool SetFormatRegistration(const std::wstring& ext, bool enable) {
             RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)CLSID_PREV_VAL, (DWORD)((wcslen(CLSID_PREV_VAL) + 1) * sizeof(WCHAR)));
             RegCloseKey(hKey);
         }
-    } else {
-        if (IsRunAsAdmin()) {
-            RegDeleteKeyW(HKEY_LOCAL_MACHINE, thumbSub.c_str());
-            RegDeleteKeyW(HKEY_LOCAL_MACHINE, prevSub.c_str());
-            RegDeleteKeyW(HKEY_CURRENT_USER, thumbSub.c_str());
-            RegDeleteKeyW(HKEY_CURRENT_USER, prevSub.c_str());
-        } else {
-            HKEY hKey;
-            if (RegCreateKeyExW(HKEY_CURRENT_USER, thumbSub.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
-                RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)L"", sizeof(WCHAR));
+        for (const auto& pid : progIds) {
+            if (pid.empty()) continue;
+            std::wstring pThumb = L"Software\\Classes\\" + pid + L"\\ShellEx\\" + CLSID_THUMB_KEY;
+            std::wstring pPrev  = L"Software\\Classes\\" + pid + L"\\ShellEx\\" + CLSID_PREV_KEY;
+            if (RegCreateKeyExW(root, pThumb.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)CLSID_THUMB_VAL, (DWORD)((wcslen(CLSID_THUMB_VAL) + 1) * sizeof(WCHAR)));
                 RegCloseKey(hKey);
             }
-            if (RegCreateKeyExW(HKEY_CURRENT_USER, prevSub.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
-                RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)L"", sizeof(WCHAR));
+            if (RegCreateKeyExW(root, pPrev.c_str(), 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)CLSID_PREV_VAL, (DWORD)((wcslen(CLSID_PREV_VAL) + 1) * sizeof(WCHAR)));
                 RegCloseKey(hKey);
+            }
+        }
+    } else {
+        if (IsRunAsAdmin()) {
+            RemoveShellExIfOurs(HKEY_LOCAL_MACHINE, thumbSub, CLSID_THUMB_VAL);
+            RemoveShellExIfOurs(HKEY_LOCAL_MACHINE, prevSub,  CLSID_PREV_VAL);
+            RemoveShellExIfOurs(HKEY_CURRENT_USER,  thumbSub, CLSID_THUMB_VAL);
+            RemoveShellExIfOurs(HKEY_CURRENT_USER,  prevSub,  CLSID_PREV_VAL);
+            for (const auto& pid : progIds) {
+                if (pid.empty()) continue;
+                std::wstring pBase = L"Software\\Classes\\" + pid;
+                RemoveShellExIfOurs(HKEY_LOCAL_MACHINE, pBase + L"\\ShellEx\\" + CLSID_THUMB_KEY, CLSID_THUMB_VAL);
+                RemoveShellExIfOurs(HKEY_LOCAL_MACHINE, pBase + L"\\ShellEx\\" + CLSID_PREV_KEY,  CLSID_PREV_VAL);
+                RemoveShellExIfOurs(HKEY_CURRENT_USER,  pBase + L"\\ShellEx\\" + CLSID_THUMB_KEY, CLSID_THUMB_VAL);
+                RemoveShellExIfOurs(HKEY_CURRENT_USER,  pBase + L"\\ShellEx\\" + CLSID_PREV_KEY,  CLSID_PREV_VAL);
+            }
+        } else {
+            RemoveShellExIfOurs(HKEY_CURRENT_USER, thumbSub, CLSID_THUMB_VAL);
+            RemoveShellExIfOurs(HKEY_CURRENT_USER, prevSub,  CLSID_PREV_VAL);
+            for (const auto& pid : progIds) {
+                if (pid.empty()) continue;
+                std::wstring pBase = L"Software\\Classes\\" + pid;
+                RemoveShellExIfOurs(HKEY_CURRENT_USER, pBase + L"\\ShellEx\\" + CLSID_THUMB_KEY, CLSID_THUMB_VAL);
+                RemoveShellExIfOurs(HKEY_CURRENT_USER, pBase + L"\\ShellEx\\" + CLSID_PREV_KEY,  CLSID_PREV_VAL);
             }
         }
     }
@@ -261,7 +375,7 @@ void UnblockDirectory(const std::wstring& folderPath, int& unblockedCount) {
         std::wstring fullPath = folderPath + L"\\" + fd.cFileName;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             UnblockDirectory(fullPath, unblockedCount);
-        } else {
+        } else if (IsSupportedModelExt(fd.cFileName)) {
             std::wstring zoneStream = fullPath + L":Zone.Identifier";
             if (DeleteFileW(zoneStream.c_str())) {
                 unblockedCount++;
@@ -272,7 +386,7 @@ void UnblockDirectory(const std::wstring& folderPath, int& unblockedCount) {
 }
 
 void RestartExplorer() {
-    system("taskkill /f /im prevhost.exe >nul 2>&1");
+    RunSystemTool(L"taskkill.exe", L"/f /im prevhost.exe", 5000);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
 }
 
@@ -599,18 +713,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             msg << L"🎉 格式设置已成功应用并写入注册表！\r\n\r\n当前已启用接管 " << countActive << L" 种 3D/CAD 格式支持。";
             MessageBoxW(hWnd, msg.str().c_str(), L"ModelPeek 设置成功", MB_OK | MB_ICONINFORMATION);
         } else if (id == 201) { // Re-register
-            std::wstring regCmd = L"regsvr32.exe /s \"" + GetAppDir() + L"\\ModelPeekExtension.dll\"";
-            _wsystem(regCmd.c_str());
+            DWORD ec = RunSystemTool(L"regsvr32.exe", L"/s \"" + GetAppDir() + L"\\ModelPeekExtension.dll\"", 15000);
             RestartExplorer();
-            MessageBoxW(hWnd, L"已重新执行 COM 扩展注册并激活！", L"提示", MB_OK | MB_ICONINFORMATION);
+            if (ec == 0) {
+                MessageBoxW(hWnd, L"已重新执行 COM 扩展注册并激活！", L"提示", MB_OK | MB_ICONINFORMATION);
+            } else {
+                MessageBoxW(hWnd, L"COM 扩展注册失败，请以管理员身份运行控制中心后重试。", L"注册失败", MB_OK | MB_ICONERROR);
+            }
         } else if (id == 202) { // Uninstall
             std::wstring uninstExe = GetAppDir() + L"\\ModelPeekUninstall.exe";
             if (PathFileExistsW(uninstExe.c_str())) {
                 ShellExecuteW(NULL, L"open", uninstExe.c_str(), NULL, GetAppDir().c_str(), SW_SHOWNORMAL);
                 PostQuitMessage(0);
             } else {
-                std::wstring unregCmd = L"regsvr32.exe /u /s \"" + GetAppDir() + L"\\ModelPeekExtension.dll\"";
-                _wsystem(unregCmd.c_str());
+                RunSystemTool(L"regsvr32.exe", L"/u /s \"" + GetAppDir() + L"\\ModelPeekExtension.dll\"", 15000);
                 RestartExplorer();
                 MessageBoxW(hWnd, L"已注销 ModelPeek COM 扩展组件。", L"提示", MB_OK | MB_ICONINFORMATION);
             }

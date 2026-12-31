@@ -1,5 +1,6 @@
 @echo off
 setlocal
+chcp 65001 >nul
 cd /d "%~dp0"
 
 :: Request Administrator privileges
@@ -39,22 +40,18 @@ if exist "%~dp0ModelPeekExtension.dll" (
     regsvr32.exe /u /s "%~dp0ModelPeekExtension.dll"
 )
 
-echo [3/5] 正在清理系统注册表关联与控制面板卸载项...
+echo [3/5] 正在安全清理 ModelPeek 注册表关联与控制面板卸载项...
 reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ModelPeek" /f >nul 2>&1
-reg delete "HKLM\Software\Classes\CLSID\{E9B34A3E-94A5-47F1-A4FD-258F2C411311}" /f >nul 2>&1
-reg delete "HKLM\Software\Classes\CLSID\{C81B4AE3-6C73-4DC1-8316-04DE665F09B1}" /f >nul 2>&1
-reg delete "HKCR\CLSID\{E9B34A3E-94A5-47F1-A4FD-258F2C411311}" /f >nul 2>&1
-reg delete "HKCR\CLSID\{C81B4AE3-6C73-4DC1-8316-04DE665F09B1}" /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers" /v "{C81B4AE3-6C73-4DC1-8316-04DE665F09B1}" /f >nul 2>&1
+reg delete "HKLM\Software\Classes\CLSID\{B5A5C70A-7023-41E9-8CE9-B943B7B3E31A}" /f >nul 2>&1
+reg delete "HKLM\Software\Classes\CLSID\{8888E441-A88B-4B9F-8408-A4BD114B3E01}" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\CLSID\{B5A5C70A-7023-41E9-8CE9-B943B7B3E31A}" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\CLSID\{8888E441-A88B-4B9F-8408-A4BD114B3E01}" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers" /v "{8888E441-A88B-4B9F-8408-A4BD114B3E01}" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers" /v "{8888E441-A88B-4B9F-8408-A4BD114B3E01}" /f >nul 2>&1
 
-for %%E in (.step .stp .iges .igs .brep .brp .dxf .stl .obj .3mf .glb .gltf .fbx .ply .pcd .gcode .dae .3ds) do (
-    reg delete "HKLM\Software\Classes\%%E\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" /f >nul 2>&1
-    reg delete "HKLM\Software\Classes\%%E\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" /f >nul 2>&1
-    reg delete "HKCR\%%E\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" /f >nul 2>&1
-    reg delete "HKCR\%%E\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" /f >nul 2>&1
-)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$thumb='{B5A5C70A-7023-41E9-8CE9-B943B7B3E31A}'; $prev='{8888E441-A88B-4B9F-8408-A4BD114B3E01}'; $tKey='{e357fccd-a995-4576-b01f-234630154e96}'; $pKey='{8895b1c6-b41f-4c1c-a562-0d564250836f}'; $exts=@('.step','.stp','.iges','.igs','.brep','.brp','.dxf','.stl','.obj','.3mf','.glb','.gltf','.fbx','.ply','.pcd','.gcode','.dae','.3ds'); function Remove-IfOurs($path,$expected){ if(Test-Path -LiteralPath $path){ $v=(Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).'(default)'; if($v -and $v.ToLower() -eq $expected.ToLower()){ Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue } } }; foreach($ext in $exts){ $pids=New-Object System.Collections.Generic.HashSet[string]; foreach($root in @('HKLM:','HKCU:')){ $def=(Get-ItemProperty -LiteralPath ($root+'\Software\Classes\'+$ext) -ErrorAction SilentlyContinue).'(default)'; if($def){ [void]$pids.Add($def) } }; $uc='HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\'+$ext+'\UserChoice'; if(Test-Path -LiteralPath $uc){ $up=(Get-ItemProperty -LiteralPath $uc -ErrorAction SilentlyContinue).ProgId; if($up){ [void]$pids.Add($up) } }; $ow='HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\'+$ext+'\OpenWithProgids'; if(Test-Path -LiteralPath $ow){ $props=(Get-Item -LiteralPath $ow -ErrorAction SilentlyContinue).Property; foreach($pr in $props){ if($pr){ [void]$pids.Add($pr) } } }; foreach($root in @('HKLM:','HKCU:')){ Remove-IfOurs ($root+'\Software\Classes\'+$ext+'\ShellEx\'+$tKey) $thumb; Remove-IfOurs ($root+'\Software\Classes\'+$ext+'\ShellEx\'+$pKey) $prev; foreach($pid in $pids){ Remove-IfOurs ($root+'\Software\Classes\'+$pid+'\ShellEx\'+$tKey) $thumb; Remove-IfOurs ($root+'\Software\Classes\'+$pid+'\ShellEx\'+$pKey) $prev } } }" >nul 2>&1
 
-echo [4/5] 正在删除桌面与开始菜单快捷方式...
+echo [4/5] 正在删除桌面、开始菜单快捷方式与用户缓存...
 del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ModelPeek\*.lnk" >nul 2>&1
 rmdir /s /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\ModelPeek" >nul 2>&1
 del /f /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\ModelPeek\*.lnk" >nul 2>&1
@@ -62,13 +59,12 @@ rmdir /s /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\ModelPeek" >nul 2>&
 del /f /q "%PUBLIC%\Desktop\ModelPeek 控制中心.lnk" >nul 2>&1
 del /f /q "%USERPROFILE%\Desktop\ModelPeek 控制中心.lnk" >nul 2>&1
 rmdir /s /q "%LOCALAPPDATA%\ModelPeek" >nul 2>&1
+rmdir /s /q "%USERPROFILE%\AppData\LocalLow\ModelPeek" >nul 2>&1
 
 echo [5/5] 准备彻底删除程序文件夹...
 set "TARGET_DIR=%~dp0"
-:: Remove trailing backslash if present
 if "%TARGET_DIR:~-1%"=="\" set "TARGET_DIR=%TARGET_DIR:~0,-1%"
 
-:: Create self-deleting cleanup batch in %TEMP%
 (
     echo @echo off
     echo timeout /t 1 /nobreak ^>nul
@@ -78,14 +74,14 @@ if "%TARGET_DIR:~-1%"=="\" set "TARGET_DIR=%TARGET_DIR:~0,-1%"
     echo     timeout /t 1 /nobreak ^>nul
     echo     rd /s /q "%TARGET_DIR%"
     echo ^)
-    echo powershell -NoProfile -Command "Start-Process explorer.exe" ^>nul 2^>^&1
-    echo msg * "ModelPeek 已成功彻底卸载，所有程序文件与注册表关联均已清理完毕！"
+    echo msg * "ModelPeek 已成功彻底卸载，所有程序文件与自有注册表关联均已清理完毕！"
     echo del "%%~f0"
-) > "%TEMP%\modelpeek_uninstall_cleanup.bat"
+) > "%TEMP%\modelpeek_uninstall_cleanup_%RANDOM%.bat"
 
 echo.
 echo ========================================================
 echo [SUCCESS] 卸载清理已交接执行，该文件夹即将被彻底删除！
 echo ========================================================
-start "" /b "%TEMP%\modelpeek_uninstall_cleanup.bat"
+for %%F in ("%TEMP%\modelpeek_uninstall_cleanup_*.bat") do set "CLEANUP_BAT=%%~fF"
+if defined CLEANUP_BAT start "" /b "%CLEANUP_BAT%"
 exit

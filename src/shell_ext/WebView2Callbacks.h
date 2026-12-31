@@ -9,6 +9,7 @@ class CoreWebView2EnvironmentCompletedHandler : public ICoreWebView2CreateCoreWe
     long m_ref;
 public:
     CoreWebView2EnvironmentCompletedHandler(F f) : m_func(f), m_ref(1) {}
+    virtual ~CoreWebView2EnvironmentCompletedHandler() = default;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler) {
@@ -36,6 +37,7 @@ class CoreWebView2ControllerCompletedHandler : public ICoreWebView2CreateCoreWeb
     long m_ref;
 public:
     CoreWebView2ControllerCompletedHandler(F f) : m_func(f), m_ref(1) {}
+    virtual ~CoreWebView2ControllerCompletedHandler() = default;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler) {
@@ -63,6 +65,7 @@ class CoreWebView2NavigationCompletedHandler : public ICoreWebView2NavigationCom
     long m_ref;
 public:
     CoreWebView2NavigationCompletedHandler(F f) : m_func(f), m_ref(1) {}
+    virtual ~CoreWebView2NavigationCompletedHandler() = default;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2NavigationCompletedEventHandler) {
@@ -90,6 +93,7 @@ class CoreWebView2AcceleratorKeyPressedHandler : public ICoreWebView2Accelerator
     long m_ref;
 public:
     CoreWebView2AcceleratorKeyPressedHandler(F f) : m_func(f), m_ref(1) {}
+    virtual ~CoreWebView2AcceleratorKeyPressedHandler() = default;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2AcceleratorKeyPressedEventHandler) {
@@ -117,6 +121,7 @@ class CoreWebView2MoveFocusRequestedHandler : public ICoreWebView2MoveFocusReque
     long m_ref;
 public:
     CoreWebView2MoveFocusRequestedHandler(F f) : m_func(f), m_ref(1) {}
+    virtual ~CoreWebView2MoveFocusRequestedHandler() = default;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_ICoreWebView2MoveFocusRequestedEventHandler) {

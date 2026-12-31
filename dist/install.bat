@@ -21,8 +21,8 @@ if not exist "%~dp0ModelPeekExtension.dll" (
     exit /b 1
 )
 
-:: Unblock downloaded files and model locations (Solution 3)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path '%~dp0', '%USERPROFILE%\Desktop' -Recurse -Depth 3 -ErrorAction SilentlyContinue | Unblock-File" >nul 2>&1
+:: Unblock ONLY files in the ModelPeek installation directory
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0' -Recurse -Depth 3 -ErrorAction SilentlyContinue | Unblock-File" >nul 2>&1
 
 echo [2/3] Registering 64-bit COM Shell Extension...
 taskkill /f /im prevhost.exe >nul 2>&1

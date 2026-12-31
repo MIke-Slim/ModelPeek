@@ -82,6 +82,55 @@ void ElevateNow(HWND hWnd, LPCWSTR lpParameters = NULL) {
     }
 }
 
+static std::wstring EscapePowerShellSingleQuoted(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 8);
+    for (WCHAR c : s) {
+        if (c == L'\'') out += L"''";
+        else out += c;
+    }
+    return out;
+}
+
+static DWORD RunSystemTool(LPCWSTR toolRelPath, const std::wstring& args, DWORD timeoutMs = 15000) {
+    WCHAR sysDir[MAX_PATH] = {0};
+    UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 1;
+
+    std::wstring exePath = std::wstring(sysDir) + L"\\" + toolRelPath;
+    std::wstring cmdStr = L"\"" + exePath + L"\"";
+    if (!args.empty()) cmdStr += L" " + args;
+
+    std::vector<WCHAR> cmdLine(cmdStr.begin(), cmdStr.end());
+    cmdLine.push_back(L'\0');
+
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+
+    if (!CreateProcessW(exePath.c_str(), cmdLine.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        return GetLastError();
+    }
+
+    DWORD waitRes = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+    } else {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return exitCode;
+}
+
+static void StopHostProcesses() {
+    RunSystemTool(L"taskkill.exe", L"/f /im prevhost.exe", 5000);
+    RunSystemTool(L"taskkill.exe", L"/f /im ModelPeekWorker.exe", 5000);
+    RunSystemTool(L"taskkill.exe", L"/f /im ModelPeekSettings.exe", 5000);
+}
+
 static void UnblockDirectoryRecursive(const std::wstring& dir, int maxDepth = 4, int currentDepth = 0) {
     if (currentDepth > maxDepth || dir.empty()) return;
     std::wstring s = dir + L"\\*.*";
@@ -92,7 +141,7 @@ static void UnblockDirectoryRecursive(const std::wstring& dir, int maxDepth = 4,
         if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
         std::wstring fp = dir + L"\\" + fd.cFileName;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (_wcsicmp(fd.cFileName, L"AppData") == 0 || 
+            if (_wcsicmp(fd.cFileName, L"AppData") == 0 ||
                 _wcsicmp(fd.cFileName, L"$Recycle.Bin") == 0 ||
                 _wcsicmp(fd.cFileName, L"Windows") == 0 ||
                 _wcsicmp(fd.cFileName, L".git") == 0) {
@@ -105,43 +154,6 @@ static void UnblockDirectoryRecursive(const std::wstring& dir, int maxDepth = 4,
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
-}
-
-static void UnblockCommonModelLocations(const std::wstring& targetDir) {
-    // 1. Unblock installation target directory
-    UnblockDirectoryRecursive(targetDir, 5, 0);
-
-    // 2. Unblock installer's own directory
-    WCHAR exePath[MAX_PATH] = {0};
-    if (GetModuleFileNameW(NULL, exePath, MAX_PATH)) {
-        PathRemoveFileSpecW(exePath);
-        if (wcslen(exePath) > 0) {
-            UnblockDirectoryRecursive(exePath, 4, 0);
-        }
-    }
-
-    // 3. Unblock User Desktop and Common Desktop
-    WCHAR desktopPath[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, desktopPath))) {
-        UnblockDirectoryRecursive(desktopPath, 3, 0);
-    }
-    WCHAR commonDesktopPath[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_COMMON_DESKTOPDIRECTORY, NULL, 0, commonDesktopPath))) {
-        UnblockDirectoryRecursive(commonDesktopPath, 3, 0);
-    }
-
-    // 4. Unblock User Downloads
-    WCHAR userProfile[MAX_PATH] = {0};
-    if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH)) {
-        std::wstring downloads = std::wstring(userProfile) + L"\\Downloads";
-        UnblockDirectoryRecursive(downloads, 3, 0);
-    }
-
-    // 5. Unblock User Documents
-    WCHAR personalPath[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, personalPath))) {
-        UnblockDirectoryRecursive(personalPath, 3, 0);
-    }
 }
 
 HRESULT CreateShortcut(LPCWSTR lpszPathObj, LPCWSTR lpszPathLink, LPCWSTR lpszDesc, LPCWSTR lpszIconPath) {
@@ -194,49 +206,30 @@ bool ExtractPayloadToDirectory(const std::wstring& targetDir) {
 
     CreateDirectoryW(targetDir.c_str(), NULL);
 
-    std::wstringstream psCmd;
-    psCmd << L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
-          << L"\"Expand-Archive -LiteralPath '" << tempZip << L"' -DestinationPath '" << targetDir << L"' -Force\"";
+    std::wstring escapedZip = EscapePowerShellSingleQuoted(tempZip);
+    std::wstring escapedTarget = EscapePowerShellSingleQuoted(targetDir);
+    std::wstringstream psArgs;
+    psArgs << L"-NoProfile -ExecutionPolicy Bypass -Command "
+           << L"\"Expand-Archive -LiteralPath '" << escapedZip << L"' -DestinationPath '" << escapedTarget << L"' -Force\"";
 
-    STARTUPINFOW si = { sizeof(si) };
-    PROCESS_INFORMATION pi = { 0 };
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
+    DWORD exitCode = RunSystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe", psArgs.str(), 60000);
+    DeleteFileW(tempZip.c_str());
 
-    std::wstring cmdStr = psCmd.str();
-    std::vector<WCHAR> cmdLine(cmdStr.begin(), cmdStr.end());
-    cmdLine.push_back(L'\0');
-
-    if (CreateProcessW(NULL, cmdLine.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 30000);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
+    if (exitCode != 0) {
+        return false;
     }
 
-    DeleteFileW(tempZip.c_str());
+    if (!PathFileExistsW((targetDir + L"\\ModelPeekExtension.dll").c_str())) {
+        return false;
+    }
 
     UnblockDirectoryRecursive(targetDir, 5, 0);
     return true;
 }
 
-void RegisterShellExtension(const std::wstring& targetDir) {
+bool RegisterShellExtension(const std::wstring& targetDir) {
     std::wstring dllPath = targetDir + L"\\ModelPeekExtension.dll";
-    std::wstringstream cmd;
-    cmd << L"regsvr32.exe /s \"" << dllPath << L"\"";
-
-    STARTUPINFOW si = { sizeof(si) };
-    PROCESS_INFORMATION pi = { 0 };
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    std::wstring cmdStr = cmd.str();
-    std::vector<WCHAR> cmdLine(cmdStr.begin(), cmdStr.end());
-    cmdLine.push_back(L'\0');
-
-    if (CreateProcessW(NULL, cmdLine.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 10000);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
+    return RunSystemTool(L"regsvr32.exe", L"/s \"" + dllPath + L"\"", 15000) == 0;
 }
 
 void RegisterUninstallEntry(const std::wstring& targetDir) {
@@ -278,16 +271,22 @@ void DoInstallation(HWND hWnd) {
     }
     if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"正在解锁文件并清理旧版本...");
 
+    bool registerShell = true;
+    bool createStartMenu = true;
+    bool createDesktop = true;
+    if (!g_bSilent) {
+        if (g_hChkShell) registerShell = (SendMessageW(g_hChkShell, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        if (g_hChkStartMenu) createStartMenu = (SendMessageW(g_hChkStartMenu, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        if (g_hChkDesktop) createDesktop = (SendMessageW(g_hChkDesktop, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    }
+
     // 1. Terminate running host and worker processes
-    system("taskkill /f /im prevhost.exe >nul 2>&1");
-    system("taskkill /f /im ModelPeekWorker.exe >nul 2>&1");
-    system("taskkill /f /im ModelPeekSettings.exe >nul 2>&1");
+    StopHostProcesses();
 
     // 2. Unregister previous COM DLL if existing
     std::wstring oldDll = targetDir + L"\\ModelPeekExtension.dll";
     if (PathFileExistsW(oldDll.c_str())) {
-        std::wstring unregCmd = L"regsvr32.exe /u /s \"" + oldDll + L"\"";
-        _wsystem(unregCmd.c_str());
+        RunSystemTool(L"regsvr32.exe", L"/u /s \"" + oldDll + L"\"", 10000);
     }
 
     // 3. Remove obsolete legacy binaries
@@ -308,9 +307,14 @@ void DoInstallation(HWND hWnd) {
     }
 
     if (g_hProgress) SendMessageW(g_hProgress, PBM_SETPOS, 65, 0);
-    if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"正在注册 64 位 COM 资源管理器扩展与 3D 格式关联...");
-
-    RegisterShellExtension(targetDir);
+    if (registerShell) {
+        if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"正在注册 64 位 COM 资源管理器扩展与 3D 格式关联...");
+        if (!RegisterShellExtension(targetDir) && !g_bSilent && hWnd) {
+            MessageBoxW(hWnd, L"文件已解压，但 COM 扩展注册失败（regsvr32 返回非零）。请尝试重新以管理员身份运行安装程序。", L"注册警告", MB_OK | MB_ICONWARNING);
+        }
+    } else {
+        if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"已按选择跳过资源管理器扩展自动注册...");
+    }
 
     if (g_hProgress) SendMessageW(g_hProgress, PBM_SETPOS, 80, 0);
     if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"正在创建快捷方式与配置系统环境...");
@@ -318,44 +322,47 @@ void DoInstallation(HWND hWnd) {
     std::wstring settingsExe = targetDir + L"\\ModelPeekSettings.exe";
 
     // Start Menu shortcut
-    WCHAR startMenuDir[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, startMenuDir))) {
-        std::wstring mpDir = std::wstring(startMenuDir) + L"\\ModelPeek";
-        CreateDirectoryW(mpDir.c_str(), NULL);
-        std::wstring lnk = mpDir + L"\\ModelPeek 控制中心.lnk";
-        CreateShortcut(settingsExe.c_str(), lnk.c_str(), L"ModelPeek 3D/CAD 预览设置中心", settingsExe.c_str());
+    if (createStartMenu) {
+        WCHAR startMenuDir[MAX_PATH] = {0};
+        if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, startMenuDir))) {
+            std::wstring mpDir = std::wstring(startMenuDir) + L"\\ModelPeek";
+            CreateDirectoryW(mpDir.c_str(), NULL);
+            std::wstring lnk = mpDir + L"\\ModelPeek 控制中心.lnk";
+            CreateShortcut(settingsExe.c_str(), lnk.c_str(), L"ModelPeek 3D/CAD 预览设置中心", settingsExe.c_str());
+        }
     }
 
     // Desktop shortcut
-    WCHAR desktopDir[MAX_PATH] = {0};
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_COMMON_DESKTOPDIRECTORY, NULL, 0, desktopDir))) {
-        std::wstring lnk = std::wstring(desktopDir) + L"\\ModelPeek 控制中心.lnk";
-        CreateShortcut(settingsExe.c_str(), lnk.c_str(), L"ModelPeek 3D/CAD 预览设置中心", settingsExe.c_str());
+    if (createDesktop) {
+        WCHAR desktopDir[MAX_PATH] = {0};
+        if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_COMMON_DESKTOPDIRECTORY, NULL, 0, desktopDir))) {
+            std::wstring lnk = std::wstring(desktopDir) + L"\\ModelPeek 控制中心.lnk";
+            CreateShortcut(settingsExe.c_str(), lnk.c_str(), L"ModelPeek 3D/CAD 预览设置中心", settingsExe.c_str());
+        }
     }
 
     RegisterUninstallEntry(targetDir);
 
-    // Auto-unblock MOTW
+    // Only unblock installation directory itself (never strip MOTW from user Downloads/Desktop/Documents)
     if (g_hProgress) SendMessageW(g_hProgress, PBM_SETPOS, 92, 0);
-    if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"正在批量解除模型网络安全锁定 (Mark of the Web)...");
-    UnblockCommonModelLocations(targetDir);
+    if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"正在解除安装目录文件安全标记...");
+    UnblockDirectoryRecursive(targetDir, 5, 0);
 
     if (g_hProgress) SendMessageW(g_hProgress, PBM_SETPOS, 100, 0);
-    if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"🎉 安装成功！18 种格式立体缩略图已生效。");
+    if (g_hStatusLabel) SetWindowTextW(g_hStatusLabel, L"🎉 安装成功！组件已就绪。");
 
     // Refresh Explorer shell
-    system("taskkill /f /im prevhost.exe >nul 2>&1");
+    RunSystemTool(L"taskkill.exe", L"/f /im prevhost.exe", 5000);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
 
     if (!g_bSilent && hWnd) {
-        int ret = MessageBoxW(hWnd, 
-            L"🎉 ModelPeek v2.1.3 已成功安装并激活！\r\n\r\n"
-            L"● 18 种 3D/CAD 格式立体缩略图已全面生效\r\n"
-            L"● 已自动解除模型文件的网络安全锁定 (Mark of the Web 自愈)\r\n"
-            L"● 内置轻量绿色 Python 运行时，纯净系统全格式通杀\r\n"
-            L"● 支持 Windows 11 多标签页自愈与三维工程尺寸标注\r\n"
+        int ret = MessageBoxW(hWnd,
+            L"🎉 ModelPeek v2.1.3 已成功安装！\r\n\r\n"
+            L"● 如从网络下载的 3D/CAD 模型无法预览，可在控制中心按文件夹仅解锁模型文件\r\n"
+            L"● 内置轻量绿色 Python 运行时，支持全 18 种格式\r\n"
+            L"● 支持 Windows 11 多标签页自愈、2D DXF 平面模式与三维尺寸标注\r\n"
             L"● 双击文件保持原有专业软件关联，绝不破坏现有工作流\r\n\r\n"
-            L"是否立即打开 ModelPeek 控制中心进行个性化配置？", 
+            L"是否立即打开 ModelPeek 控制中心进行个性化配置？",
             L"ModelPeek v2.1.3 安装完成", MB_YESNO | MB_ICONINFORMATION);
 
         if (ret == IDYES) {
@@ -471,7 +478,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         // Feature / Security footer note in card
         SelectObject(hdc, g_hFontSmall);
         SetTextColor(hdc, CLR_TEXT_MUTED);
-        TextOutW(hdc, 42, 275, L"🛡️ 零常驻守护进程 · 双击保留专业 CAD 原生关联 · 自动解除网络锁定", 43);
+        TextOutW(hdc, 42, 275, L"🛡️ 零常驻守护进程 · 双击保留专业 CAD 原生关联 · 仅清理安装目录标记", 43);
 
         SelectObject(hdc, hOldPen);
         DeleteObject(hPenDiv);

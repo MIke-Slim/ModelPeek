@@ -4,6 +4,7 @@
 #include <ocidl.h>
 #include <string>
 #include <cstdint>
+#include <atomic>
 #include "webview2/WebView2.h"
 
 class ModelPeekPreviewHandler : public IPreviewHandler,
@@ -60,8 +61,8 @@ private:
 
     ICoreWebView2Controller* m_controller;
     ICoreWebView2* m_webview;
-    uint64_t m_previewRequestId;
-    bool m_isUnloaded;
+    std::atomic<uint64_t> m_previewRequestId;
+    std::atomic<bool> m_isUnloaded;
     bool m_isInitializingWebView;
     bool m_navCompleted;
     EventRegistrationToken m_navCompletedToken;
@@ -84,7 +85,10 @@ private:
 
     bool CreateChildWindow();
     bool InitWebView2();
+    bool MapFolderToVirtualHost(LPCWSTR hostName, const std::wstring& folderPath);
+    std::wstring MapFileToVirtualUrl(const std::wstring& filePath);
     std::wstring GetViewerHtmlPath();
+    std::wstring GetPreviewCacheDir();
     std::wstring GetPreviewCachePath(const std::wstring& filePath, bool& outNeedsConversion);
     void StartPreviewLoad(uint64_t reqId, const std::wstring& filePath);
     void NavigateToViewer(const std::wstring& modelPath, const std::wstring& displayName, bool loadingOnly);

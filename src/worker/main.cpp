@@ -233,9 +233,12 @@ bool LoadPLY(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB,
 
     int numVerts = 0;
     int numFaces = 0;
+    bool isBinary = false;
 
     while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "element vertex", 14) == 0) {
+        if (strncmp(line, "format binary", 13) == 0) {
+            isBinary = true;
+        } else if (strncmp(line, "element vertex", 14) == 0) {
             sscanf(line + 14, "%d", &numVerts);
         } else if (strncmp(line, "element face", 12) == 0) {
             sscanf(line + 12, "%d", &numFaces);
@@ -244,7 +247,7 @@ bool LoadPLY(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB,
         }
     }
 
-    if (numVerts <= 0) {
+    if (isBinary || numVerts <= 0 || numVerts > 5000000 || numFaces < 0 || numFaces > 10000000) {
         fclose(f);
         return false;
     }
@@ -279,7 +282,8 @@ bool LoadPLY(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB,
 
             for (int j = 1; j + 1 < n; ++j) {
                 int i0 = idx[0], i1 = idx[j], i2 = idx[j + 1];
-                if (i0 < (int)verts.size() && i1 < (int)verts.size() && i2 < (int)verts.size()) {
+                if (i0 >= 0 && i1 >= 0 && i2 >= 0 &&
+                    i0 < (int)verts.size() && i1 < (int)verts.size() && i2 < (int)verts.size()) {
                     Triangle tri;
                     tri.v[0] = verts[i0];
                     tri.v[1] = verts[i1];
@@ -644,7 +648,7 @@ bool Load3DS(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB,
     fseek(f, 0, SEEK_END);
     long fsize = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (fsize < 16) { fclose(f); return false; }
+    if (fsize < 16 || fsize > 100L * 1024L * 1024L) { fclose(f); return false; }
 
     std::vector<uint8_t> data(fsize);
     if (fread(data.data(), 1, fsize, f) != (size_t)fsize) { fclose(f); return false; }
@@ -1086,9 +1090,15 @@ bool LoadBREP(const std::wstring& wpath, std::vector<Triangle>& tris, Vec3& minB
     return !tris.empty();
 }
 
+static std::wstring MakeUniqueTempPath(const std::wstring& basePath, const wchar_t* ext) {
+    WCHAR buf[64];
+    swprintf(buf, 64, L".%lu_%lu%s", (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(), ext);
+    return basePath + buf;
+}
+
 bool SaveSTL(const std::wstring& wpath, const std::vector<Triangle>& tris) {
     if (tris.empty()) return false;
-    std::wstring tmpPath = wpath + L".tmp";
+    std::wstring tmpPath = MakeUniqueTempPath(wpath, L".tmp");
     FILE* f = _wfopen(tmpPath.c_str(), L"wb");
     if (!f) return false;
     char header[80] = "ModelPeek Native High-Speed STL Exporter";
@@ -1183,8 +1193,8 @@ void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const 
         float nz2 = n.y * sinPitch + nz1 * cosPitch;
         Vec3 rotN = Vec3{nx1, ny2, nz2}.normalize();
 
-        float diff1 = std::max(0.0f, rotN.dot(light1));
-        float diff2 = std::max(0.0f, rotN.dot(light2)) * 0.4f;
+        float diff1 = std::abs(rotN.dot(light1));
+        float diff2 = std::abs(rotN.dot(light2)) * 0.4f;
         float ambient = 0.25f;
         float intensity = std::min(1.0f, ambient + diff1 * 0.65f + diff2);
 
@@ -1236,7 +1246,7 @@ void RenderThumbnail(const std::vector<Triangle>& tris, const Vec3& minB, const 
     bih.biBitCount = 32;
     bih.biCompression = BI_RGB;
 
-    std::wstring tmpBmp = outBmp + L".tmp";
+    std::wstring tmpBmp = MakeUniqueTempPath(outBmp, L".tmp");
     FILE* out = _wfopen(tmpBmp.c_str(), L"wb");
     if (out) {
         fwrite(&bfh, sizeof(bfh), 1, out);
@@ -1264,8 +1274,12 @@ std::wstring FindOCCPython() {
     std::wstring p1 = std::wstring(selfPath) + L"\\occt\\python.exe";
     if (PathFileExistsW(p1.c_str())) return p1;
 
-    std::wstring p2 = L"D:\\SoftWare2\\FreeCAD 1.1\\bin\\python.exe";
-    if (PathFileExistsW(p2.c_str())) return p2;
+    WCHAR fcEnv[MAX_PATH] = {0};
+    DWORD fcLen = GetEnvironmentVariableW(L"FREECAD_BIN", fcEnv, MAX_PATH);
+    if (fcLen > 0 && fcLen < MAX_PATH) {
+        std::wstring pFc = std::wstring(fcEnv) + L"\\python.exe";
+        if (PathFileExistsW(pFc.c_str())) return pFc;
+    }
 
     return L"python.exe";
 }
