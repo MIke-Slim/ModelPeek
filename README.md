@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/MIke-Slim/ModelPeek/releases"><img src="https://img.shields.io/github/v/release/MIke-Slim/ModelPeek?color=0078D7&label=Release" alt="GitHub Release"></a>
   <a href="https://github.com/MIke-Slim/ModelPeek"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-blue" alt="Platform"></a>
-  <a href="https://modelpeek.mythickoala2.chatgpt.site"><img src="https://img.shields.io/badge/Website-modelpeek-orange" alt="Official Website"></a>
+  <a href="https://modelpeek.ccwu.cc"><img src="https://img.shields.io/badge/Website-modelpeek-orange" alt="Official Website"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License"></a>
   <a href="https://buymeacoffee.com/mikeslim"><img src="https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Donate-yellow.svg?logo=buy-me-a-coffee" alt="Buy Me A Coffee"></a>
   <a href="https://github.com/microsoft/winget-pkgs"><img src="https://img.shields.io/badge/Winget-MIke--Slim.ModelPeek-brightgreen" alt="Winget"></a>
@@ -17,14 +17,14 @@
 
 无需启动庞大笨重的专业工业 CAD 软件，让 3D 与 CAD 模型文件像普通图片、PDF 一样，可以在 Windows 文件夹中直接呈现立体高清 3D 缩略图、在右侧预览窗格（快捷键 `Alt + P`）中进行全交互式的 3D 旋转缩放、动态剖切与工程尺寸标注！
 
-🌐 **官方网站**：[https://modelpeek.mythickoala2.chatgpt.site](https://modelpeek.mythickoala2.chatgpt.site)  
+🌐 **官方网站**：[https://modelpeek.ccwu.cc](https://modelpeek.ccwu.cc)  
 📦 **项目源码**：[https://github.com/MIke-Slim/ModelPeek](https://github.com/MIke-Slim/ModelPeek)
 
 ---
 
 ## 📥 下载与安装 (Download & Installation)
 
-进入 [GitHub Releases 页面](https://github.com/MIke-Slim/ModelPeek/releases) 或 [官网下载页面](https://modelpeek.mythickoala2.chatgpt.site) 获取最新安装包：
+进入 [GitHub Releases 页面](https://github.com/MIke-Slim/ModelPeek/releases) 或 [官网下载页面](https://modelpeek.ccwu.cc) 获取最新安装包：
 
 ### 方式一：独立安装向导（强烈推荐）
 1. 下载 **`ModelPeek_v2.1.3_Setup.exe`**；

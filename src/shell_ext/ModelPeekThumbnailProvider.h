@@ -33,7 +33,13 @@ public:
 private:
     long m_refCount;
     std::wstring m_filePath;
+    IStream* m_pStream;
+    std::wstring m_streamExt;
+    uint64_t m_streamHash;
+    bool m_hasStreamHash;
+    bool m_isTempFile;
 
+    static bool IsSupportedThumbExt(const std::wstring& pathOrName);
     std::wstring GetCacheDirectory();
     std::wstring GetThumbnailCachePath(const std::wstring& filePath, UINT cx);
     bool GenerateThumbnail(const std::wstring& filePath, const std::wstring& outBmpPath, UINT cx);

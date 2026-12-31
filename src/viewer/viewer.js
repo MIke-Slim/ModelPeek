@@ -38,8 +38,18 @@ const I18N = {
         tree_status: "点击部件选中高亮，点眼睛切换可见性",
         loading: "正在解析模型...",
         waiting: "等待选择模型...",
-        toast_dim_on: "已开启三维包围盒尺寸标注",
-        toast_dim_off: "已关闭三维包围盒尺寸标注"
+        mode_2d: "📐 2D 平面",
+        fit_2d: "适配全图",
+        rotate_2d: "↻ 旋转90°",
+        tree_2d: "🗂️ 图层",
+        tree_title_2d: "🗂️ 图纸图层",
+        dims_label_2d: "图纸尺寸:",
+        hint_2d: "左键/中键/右键拖动平移 · 滚轮缩放 · 双击适配全图",
+        hint_3d: "左键旋转 · 中键/右键平移 · 滚轮缩放 · 双击适配",
+        toast_mode_2d: "已切换至 2D 平面图纸模式",
+        toast_mode_3d: "已切换至 3D 立体视图模式",
+        toast_dim_on: "已开启包围盒尺寸标注",
+        toast_dim_off: "已关闭包围盒尺寸标注"
     },
     en: {
         mode_shaded_edges: "Shaded+Edges",
@@ -75,8 +85,18 @@ const I18N = {
         tree_status: "Click to select & highlight, eye to toggle visibility",
         loading: "Loading 3D model...",
         waiting: "Select a 3D model to view...",
-        toast_dim_on: "3D Bounding box dimensions enabled",
-        toast_dim_off: "3D Bounding box dimensions disabled"
+        mode_2d: "📐 2D Plan",
+        fit_2d: "Fit Sheet",
+        rotate_2d: "↻ 90°",
+        tree_2d: "🗂️ Layers",
+        tree_title_2d: "🗂️ Drawing Layers",
+        dims_label_2d: "Sheet Size:",
+        hint_2d: "Drag (L/M/R) Pan · Wheel Zoom · Dbl-Click Fit",
+        hint_3d: "L-Drag Rotate · M/R-Drag Pan · Wheel Zoom · Dbl-Click Fit",
+        toast_mode_2d: "Switched to 2D planar drawing mode",
+        toast_mode_3d: "Switched to 3D perspective view",
+        toast_dim_on: "Bounding box dimensions enabled",
+        toast_dim_off: "Bounding box dimensions disabled"
     }
 };
 
@@ -85,10 +105,24 @@ class ModelPeekViewer {
         this.container = document.getElementById(containerId);
         this.scene = null;
         this.camera = null;
+        this.perspectiveCamera = null;
+        this.orthoCamera = null;
+        this.is2DMode = false;
+        this.currentExt = '';
+        this.orthoBaseHeight = 200;
+        this.drawingRotationDeg = 0;
         this.renderer = null;
         this.controls = null;
         this.currentModel = null;
         this.edgeLines = null;
+        this.loadGeneration = 0;
+        this._loadedScripts = {};
+        this._needsRender = true;
+        this._rafId = null;
+        this._idleFrames = 0;
+        this._lastCamPos = new THREE.Vector3();
+        this._lastTarget = new THREE.Vector3();
+        this._edgeTimer = null;
         this.gridHelper = null;
         this.axesHelper = null;
         this.renderMode = 'shaded_edges'; // 'shaded', 'shaded_edges', 'wireframe'
@@ -137,33 +171,53 @@ class ModelPeekViewer {
         this.scene = new THREE.Scene();
         this.scene.background = null; // transparent to allow CSS radial gradient
 
-        // 2. Camera
-        this.camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100000000);
-        this.camera.position.set(150, 150, 200);
+        // 2. Dual Cameras (Perspective for 3D, Orthographic for 2D planar drawings)
+        const aspect = width / Math.max(height, 1);
+        this.perspectiveCamera = new THREE.PerspectiveCamera(45, aspect, 0.1, 10000);
+        this.perspectiveCamera.position.set(150, 150, 200);
+        this.orthoCamera = new THREE.OrthographicCamera(
+            -100 * aspect, 100 * aspect, 100, -100, 0.1, 10000
+        );
+        this.orthoCamera.position.set(0, 0, 500);
+        this.camera = this.perspectiveCamera;
 
-        // 3. Renderer
+        // 3. Renderer (avoid preserveDrawingBuffer & logarithmicDepthBuffer for crisp GPU perf)
         this.renderer = new THREE.WebGLRenderer({
             antialias: true,
             alpha: true,
-            preserveDrawingBuffer: true,
-            powerPreference: "high-performance",
-            logarithmicDepthBuffer: true
+            powerPreference: "high-performance"
         });
         this.renderer.setSize(width, height);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.1;
         this.renderer.localClippingEnabled = true;
         this.container.appendChild(this.renderer.domElement);
 
-        // 4. OrbitControls
+        this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            if (this._rafId !== null) {
+                cancelAnimationFrame(this._rafId);
+                this._rafId = null;
+            }
+        }, false);
+        this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+            this.requestRender();
+        }, false);
+
+        // 4. OrbitControls (middle & right button pan by default, like AutoCAD/SolidWorks)
         this.controls = new THREE.OrbitControls(this.camera, this.renderer.domElement);
         this.controls.enableDamping = true;
         this.controls.dampingFactor = 0.08;
         this.controls.screenSpacePanning = true;
         this.controls.zoomSpeed = 1.2;
-        this.controls.maxDistance = 1000000000;
-        this.controls.minDistance = 0.0001;
+        this.controls.maxDistance = 10000;
+        this.controls.minDistance = 0.1;
+        this.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+        this.controls.mouseButtons.MIDDLE = THREE.MOUSE.PAN;
+        this.controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
+        this.controls.addEventListener('change', () => this.requestRender());
+        this.renderer.domElement.addEventListener('dblclick', () => this.fitView());
 
         // 5. Lighting Setup (Professional CAD Studio Lights)
         const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
@@ -185,20 +239,115 @@ class ModelPeekViewer {
         // 6. Helpers
         this.createEnvironmentHelpers(200);
 
-        // 7. Animation Loop
-        const animate = () => {
-            requestAnimationFrame(animate);
-            this.controls.update();
-            this.renderer.render(this.scene, this.camera);
-        };
-        animate();
+        // 7. On-Demand Render Loop (0% CPU/GPU when idle)
+        this.requestRender();
 
         window.addEventListener('resize', () => this.onWindowResize());
     }
 
+    requestRender() {
+        this._needsRender = true;
+        this._idleFrames = 0;
+        if (this._rafId === null) {
+            this._rafId = requestAnimationFrame(() => this._renderLoop());
+        }
+    }
+
+    _renderLoop() {
+        this._rafId = null;
+        if (!this.renderer || !this.scene || !this.camera) return;
+
+        const changed = this.controls ? this.controls.update() : false;
+        const posMoved = this.camera.position.distanceToSquared(this._lastCamPos) > 1e-10;
+        const tgtMoved = this.controls ? (this.controls.target.distanceToSquared(this._lastTarget) > 1e-10) : false;
+
+        if (this._needsRender || changed || posMoved || tgtMoved) {
+            this.renderer.render(this.scene, this.camera);
+            this._needsRender = false;
+            this._lastCamPos.copy(this.camera.position);
+            if (this.controls) this._lastTarget.copy(this.controls.target);
+            this._idleFrames = (changed || posMoved || tgtMoved) ? 0 : (this._idleFrames + 1);
+        } else {
+            this._idleFrames++;
+        }
+
+        if (this._idleFrames < 2) {
+            this._rafId = requestAnimationFrame(() => this._renderLoop());
+        }
+    }
+
+    loadScript(src) {
+        if (this._loadedScripts[src]) return this._loadedScripts[src];
+        const promise = new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = src;
+            s.async = true;
+            s.onload = () => resolve();
+            s.onerror = () => {
+                delete this._loadedScripts[src];
+                reject(new Error(`Failed to load script: ${src}`));
+            };
+            document.head.appendChild(s);
+        });
+        this._loadedScripts[src] = promise;
+        return promise;
+    }
+
+    async ensureLoaderForExt(ext) {
+        const loaderMap = {
+            stl: [],
+            obj: ['libs/OBJLoader.js'],
+            glb: ['libs/GLTFLoader.js'],
+            gltf: ['libs/GLTFLoader.js'],
+            '3mf': ['libs/fflate.min.js', 'libs/3MFLoader.js?v=2'],
+            fbx: ['libs/fflate.min.js', 'libs/NURBSUtils.js', 'libs/NURBSCurve.js', 'libs/FBXLoader.js'],
+            ply: ['libs/PLYLoader.js'],
+            gcode: ['libs/GCodeLoader.js'],
+            dae: ['libs/ColladaLoader.js'],
+            '3ds': ['libs/TDSLoader.js'],
+            dxf: ['libs/DXFLoader.js?v=2'],
+            pcd: ['libs/PCDLoader.js']
+        };
+        const scripts = loaderMap[ext];
+        if (!scripts) return false;
+        for (const src of scripts) {
+            await this.loadScript(src);
+        }
+        return true;
+    }
+
+    disposeHierarchy(node) {
+        if (!node) return;
+        node.traverse((child) => {
+            if (child.geometry) {
+                child.geometry.dispose();
+            }
+            if (child.material) {
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((mat) => {
+                    if (!mat) return;
+                    if (mat.map) mat.map.dispose();
+                    if (mat.normalMap) mat.normalMap.dispose();
+                    if (mat.roughnessMap) mat.roughnessMap.dispose();
+                    if (mat.metalnessMap) mat.metalnessMap.dispose();
+                    if (mat.emissiveMap) mat.emissiveMap.dispose();
+                    mat.dispose();
+                });
+            }
+        });
+    }
+
     createEnvironmentHelpers(size) {
-        if (this.gridHelper) this.scene.remove(this.gridHelper);
-        if (this.axesHelper) this.scene.remove(this.axesHelper);
+        if (this.gridHelper) {
+            this.scene.remove(this.gridHelper);
+            this.disposeHierarchy(this.gridHelper);
+            this.gridHelper = null;
+        }
+        if (this.axesHelper) {
+            this.scene.remove(this.axesHelper);
+            this.disposeHierarchy(this.axesHelper);
+            this.axesHelper = null;
+        }
 
         // Subtle CAD Ground Grid
         this.gridHelper = new THREE.GridHelper(size * 2, 20, 0x4c566a, 0x3b4252);
@@ -211,78 +360,263 @@ class ModelPeekViewer {
         this.scene.add(this.axesHelper);
     }
 
+    updateOrthoFrustum(width, height) {
+        if (!this.orthoCamera) return;
+        const aspect = width / Math.max(height, 1);
+        const halfH = Math.max(this.orthoBaseHeight || 200, 1) * 0.5;
+        const halfW = halfH * aspect;
+        this.orthoCamera.left = -halfW;
+        this.orthoCamera.right = halfW;
+        this.orthoCamera.top = halfH;
+        this.orthoCamera.bottom = -halfH;
+        this.orthoCamera.updateProjectionMatrix();
+    }
+
+    updateModeLabels() {
+        const t = I18N[this.lang || 'zh'];
+        const hintEl = document.getElementById('hud-hint');
+        if (hintEl) {
+            hintEl.innerText = this.is2DMode ? t.hint_2d : t.hint_3d;
+        }
+        const treeBtnLbl = document.getElementById('tree-btn-label');
+        if (treeBtnLbl) {
+            treeBtnLbl.innerText = this.is2DMode ? t.tree_2d : t.tree;
+        }
+        const treeTitle = document.querySelector('.tree-title');
+        if (treeTitle) {
+            treeTitle.innerText = this.is2DMode ? t.tree_title_2d : t.tree_title;
+        }
+        const statLabels = document.querySelectorAll('#info-panel .stat-label');
+        if (statLabels.length >= 1) {
+            statLabels[0].innerText = this.is2DMode ? t.dims_label_2d : t.dims_label;
+        }
+        const back2DBtn = document.getElementById('btn-back-to-2d');
+        if (back2DBtn) {
+            back2DBtn.classList.toggle('hidden', this.is2DMode || this.currentExt !== 'dxf');
+        }
+    }
+
+    setViewMode2D(enable, skipFit = false) {
+        this.is2DMode = !!enable;
+        document.body.classList.toggle('mode-2d', this.is2DMode);
+
+        this.camera = this.is2DMode ? this.orthoCamera : this.perspectiveCamera;
+        if (this.controls) {
+            this.controls.object = this.camera;
+            if (this.is2DMode) {
+                this.controls.enableRotate = false;
+                this.controls.enablePan = true;
+                this.controls.screenSpacePanning = true;
+                this.controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
+                this.controls.mouseButtons.MIDDLE = THREE.MOUSE.PAN;
+                this.controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
+                this.controls.touches.ONE = THREE.TOUCH.PAN;
+                this.controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+                this.controls.minZoom = 0.05;
+                this.controls.maxZoom = 200;
+                if (this.isSectioning) this.toggleSection(false);
+            } else {
+                this.controls.enableRotate = true;
+                this.controls.enablePan = true;
+                this.controls.screenSpacePanning = true;
+                this.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+                this.controls.mouseButtons.MIDDLE = THREE.MOUSE.PAN;
+                this.controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
+                this.controls.touches.ONE = THREE.TOUCH.ROTATE;
+                this.controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+            }
+        }
+
+        if (this.gridHelper) this.gridHelper.visible = !this.is2DMode;
+        if (this.axesHelper) this.axesHelper.visible = !this.is2DMode;
+
+        this.updateModeLabels();
+        if (!skipFit) this.fitView();
+        this.requestRender();
+    }
+
+    rotate2D(deltaDeg) {
+        if (!this.currentModel || !this.is2DMode) return;
+        this.drawingRotationDeg = (this.drawingRotationDeg + deltaDeg) % 360;
+        this.currentModel.rotation.z -= (deltaDeg * Math.PI) / 180;
+        this.currentModel.updateMatrixWorld(true);
+        const bbox = new THREE.Box3().setFromObject(this.currentModel);
+        this.modelBBox = bbox;
+        const size = new THREE.Vector3();
+        bbox.getSize(size);
+        bbox.getCenter(this.modelCenter);
+        this.modelRadius = Math.max(size.x, size.y, size.z) || 100;
+        if (this.showDimensions) this.buildDimensionAnnotations();
+        this.fitView();
+        this.requestRender();
+    }
+
+    applyDxfThemeColors() {
+        if (!this.currentModel) return;
+        const isLight = (this.currentTheme === 'theme-studio');
+        this.currentModel.traverse((child) => {
+            if (child.userData && child.userData.isDxfLines && child.userData.origColors && child.geometry && child.geometry.attributes.color) {
+                const orig = child.userData.origColors;
+                const attr = child.geometry.attributes.color;
+                const arr = attr.array;
+                for (let i = 0; i < orig.length; i += 3) {
+                    const r = orig[i], g = orig[i + 1], b = orig[i + 2];
+                    if (isLight) {
+                        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                        if (lum > 0.72 && Math.abs(r - b) < 0.25) {
+                            arr[i] = 0.10; arr[i + 1] = 0.14; arr[i + 2] = 0.22;
+                        } else if (r > 0.8 && g > 0.7 && b < 0.3) {
+                            arr[i] = 0.68; arr[i + 1] = 0.42; arr[i + 2] = 0.0;
+                        } else {
+                            arr[i] = r * 0.72; arr[i + 1] = g * 0.72; arr[i + 2] = b * 0.72;
+                        }
+                    } else {
+                        arr[i] = r; arr[i + 1] = g; arr[i + 2] = b;
+                    }
+                }
+                attr.needsUpdate = true;
+            } else if (child.userData && child.userData.isTextLabel && child.userData.textCanvas && child.material && child.material.map) {
+                const origHex = child.userData.dxfOrigColor !== undefined ? child.userData.dxfOrigColor : 0xf0f4f8;
+                const rr = ((origHex >> 16) & 255) / 255;
+                const gg = ((origHex >> 8) & 255) / 255;
+                const bb = (origHex & 255) / 255;
+                let cssColor = '#' + origHex.toString(16).padStart(6, '0');
+                if (isLight && (0.299 * rr + 0.587 * gg + 0.114 * bb) > 0.65) {
+                    cssColor = '#1a2438';
+                }
+                const canvas = child.userData.textCanvas;
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.font = child.userData.textFontSpec;
+                ctx.textBaseline = 'top';
+                ctx.textAlign = 'left';
+                ctx.fillStyle = cssColor;
+                const lines = child.userData.textLines || [];
+                for (let i = 0; i < lines.length; i++) {
+                    ctx.fillText(lines[i], child.userData.textPadX, child.userData.textPadY + i * child.userData.textLineH);
+                }
+                child.material.map.needsUpdate = true;
+            }
+        });
+    }
+
     onWindowResize() {
         const width = this.container.clientWidth || window.innerWidth;
         const height = this.container.clientHeight || window.innerHeight;
-        this.camera.aspect = width / height;
-        this.camera.updateProjectionMatrix();
+        if (this.perspectiveCamera) {
+            this.perspectiveCamera.aspect = width / Math.max(height, 1);
+            this.perspectiveCamera.updateProjectionMatrix();
+        }
+        this.updateOrthoFrustum(width, height);
         this.renderer.setSize(width, height);
+        this.requestRender();
     }
 
     // Load 3D model from URL / local file path
-    loadModel(filePath) {
+    async loadModel(filePath, displayName) {
+        const currentGen = ++this.loadGeneration;
+        if (this._edgeTimer !== null) {
+            clearTimeout(this._edgeTimer);
+            this._edgeTimer = null;
+        }
+
         let fileUrl = filePath;
-        if (!fileUrl.startsWith('file://') && !fileUrl.startsWith('http://') && !fileUrl.startsWith('https://')) {
+        if (!fileUrl.startsWith('file://') && !fileUrl.startsWith('http://') && !fileUrl.startsWith('https://') && !fileUrl.startsWith('blob:')) {
             fileUrl = fileUrl.replace(/\\/g, '/');
             if (/^[a-zA-Z]:/.test(fileUrl)) {
                 fileUrl = 'file:///' + fileUrl;
             }
         }
 
-        const fileName = filePath.split(/[\/\\]/).pop();
-        this.showLoader(`加载中: ${fileName}...`);
-        const ext = fileName.split('.').pop().toLowerCase();
+        const rawName = displayName || filePath.split(/[?#]/)[0].split(/[\/\\]/).pop();
+        this.showLoader(`加载中: ${rawName}...`);
+        const cleanPathForExt = (filePath.startsWith('blob:') ? rawName : filePath).split(/[?#]/)[0].split(/[\/\\]/).pop();
+        const ext = (cleanPathForExt.split('.').pop() || '').toLowerCase();
 
         const onProgress = (xhr) => {
-            if (xhr.lengthComputable) {
+            if (currentGen !== this.loadGeneration) return;
+            if (xhr && xhr.lengthComputable) {
                 const percent = Math.round((xhr.loaded / xhr.total) * 100);
                 this.updateLoaderText(`加载中: ${percent}%`);
             }
         };
 
         const onError = (error) => {
+            if (currentGen !== this.loadGeneration) return;
             console.error("加载模型失败:", error);
             this.hideLoader();
             this.showToast("模型加载失败，请检查文件格式或损坏状态");
         };
 
         try {
+            const supported = await this.ensureLoaderForExt(ext);
+            if (currentGen !== this.loadGeneration) return;
+            if (!supported) {
+                this.hideLoader();
+                this.showToast(`暂不支持直接在视口解析 .${ext}`);
+                return;
+            }
+
             switch (ext) {
                 case 'stl':
                     new THREE.STLLoader().load(fileUrl, (geometry) => {
+                        if (currentGen !== this.loadGeneration) {
+                            geometry.dispose();
+                            return;
+                        }
                         const material = this.createDefaultMaterial();
                         const mesh = new THREE.Mesh(geometry, material);
-                        this.setModel(mesh, filePath);
+                        this.setModel(mesh, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'obj':
                     new THREE.OBJLoader().load(fileUrl, (object) => {
-                        this.setModel(object, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(object);
+                            return;
+                        }
+                        this.setModel(object, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'glb':
                 case 'gltf':
                     new THREE.GLTFLoader().load(fileUrl, (gltf) => {
-                        this.setModel(gltf.scene, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(gltf.scene);
+                            return;
+                        }
+                        this.setModel(gltf.scene, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case '3mf':
                     new THREE.ThreeMFLoader().load(fileUrl, (object) => {
-                        this.setModel(object, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(object);
+                            return;
+                        }
+                        this.setModel(object, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'fbx':
                     new THREE.FBXLoader().load(fileUrl, (object) => {
-                        this.setModel(object, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(object);
+                            return;
+                        }
+                        this.setModel(object, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'ply':
                     new THREE.PLYLoader().load(fileUrl, (geometry) => {
+                        if (currentGen !== this.loadGeneration) {
+                            geometry.dispose();
+                            return;
+                        }
                         let material;
                         if (geometry.hasAttribute('color')) {
                             material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.2, side: THREE.DoubleSide });
@@ -290,46 +624,66 @@ class ModelPeekViewer {
                             material = this.createDefaultMaterial();
                         }
                         const mesh = new THREE.Mesh(geometry, material);
-                        this.setModel(mesh, filePath);
+                        this.setModel(mesh, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'gcode':
                     new THREE.GCodeLoader().load(fileUrl, (object) => {
-                        this.setModel(object, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(object);
+                            return;
+                        }
+                        this.setModel(object, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'dae':
                     new THREE.ColladaLoader().load(fileUrl, (collada) => {
-                        this.setModel(collada.scene, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(collada.scene);
+                            return;
+                        }
+                        this.setModel(collada.scene, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case '3ds':
                     new THREE.TDSLoader().load(fileUrl, (object) => {
-                        this.setModel(object, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(object);
+                            return;
+                        }
+                        this.setModel(object, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'dxf':
                     new THREE.DXFLoader().load(fileUrl, (object) => {
-                        this.setModel(object, filePath);
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(object);
+                            return;
+                        }
+                        this.setModel(object, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 case 'pcd':
                     new THREE.PCDLoader().load(fileUrl, (points) => {
+                        if (currentGen !== this.loadGeneration) {
+                            this.disposeHierarchy(points);
+                            return;
+                        }
                         if (points.material) {
                             points.material.size = Math.max(1, (this.modelRadius || 100) * 0.005);
                         }
-                        this.setModel(points, filePath);
+                        this.setModel(points, rawName, ext);
                     }, onProgress, onError);
                     break;
 
                 default:
                     this.hideLoader();
-                    this.showToast(`暂不支持直接在视口解析 .${ext}，尝试由 Worker 转换后预览`);
+                    this.showToast(`暂不支持直接在视口解析 .${ext}`);
                     break;
             }
         } catch (err) {
@@ -338,9 +692,21 @@ class ModelPeekViewer {
     }
 
     // Set model into scene and calculate stats
-    setModel(object, filePath) {
+    setModel(object, displayName, ext = '') {
+        this.currentExt = (ext || '').toLowerCase();
+        this.drawingRotationDeg = 0;
+        if (this._edgeTimer !== null) {
+            clearTimeout(this._edgeTimer);
+            this._edgeTimer = null;
+        }
+        if (this.edgeLines) {
+            this.scene.remove(this.edgeLines);
+            this.disposeHierarchy(this.edgeLines);
+            this.edgeLines = null;
+        }
         if (this.currentModel) {
             this.scene.remove(this.currentModel);
+            this.disposeHierarchy(this.currentModel);
             this.currentModel = null;
         }
 
@@ -353,13 +719,23 @@ class ModelPeekViewer {
 
         this.currentModel.traverse((child) => {
             if (child.isMesh) {
-                if (!child.material || child.material.type === 'MeshBasicMaterial') {
-                    child.material = this.createDefaultMaterial();
-                } else {
-                    child.material.side = THREE.DoubleSide;
+                const isTextLabel = !!(child.userData && child.userData.isTextLabel);
+                if (!isTextLabel) {
+                    if (Array.isArray(child.material)) {
+                        child.material = child.material.map((m) => {
+                            if (!m) return this.createDefaultMaterial();
+                            if (!m.map && m.type === 'MeshBasicMaterial') return this.createDefaultMaterial();
+                            m.side = THREE.DoubleSide;
+                            return m;
+                        });
+                    } else if (!child.material || (!child.material.map && child.material.type === 'MeshBasicMaterial')) {
+                        child.material = this.createDefaultMaterial();
+                    } else {
+                        child.material.side = THREE.DoubleSide;
+                    }
                 }
 
-                if (child.geometry) {
+                if (child.geometry && !isTextLabel) {
                     if (child.geometry.attributes && child.geometry.attributes.position) {
                         vertexCount += child.geometry.attributes.position.count;
                     }
@@ -404,23 +780,53 @@ class ModelPeekViewer {
             this.gridHelper.position.y = bbox.min.y - (size.y * 0.01);
         }
 
-        // Dynamically configure camera clipping and OrbitControls distance based on model radius
+        // Detect flat 2D DXF drawings and switch to dedicated orthographic planar mode
+        const maxXY = Math.max(size.x, size.y, 1e-6);
+        const isFlat2D = (this.currentExt === 'dxf' || (object.userData && object.userData.isDXF)) && (size.z <= maxXY * 0.01);
+        this.setViewMode2D(isFlat2D, true);
+
+        // Configure perspective camera clipping bounds (standard 24-bit depth range)
         const r = Math.max(this.modelRadius, 0.01);
-        this.controls.minDistance = Math.max(r * 0.0005, 0.001);
-        this.controls.maxDistance = Math.max(r * 100, 100000000);
-        this.camera.near = Math.max(r * 0.0005, 0.01);
-        this.camera.far = Math.max(r * 200, 200000000);
-        this.camera.updateProjectionMatrix();
+        this.controls.minDistance = Math.max(r * 0.005, 0.001);
+        this.controls.maxDistance = Math.max(r * 50, 10000);
+        this.perspectiveCamera.near = Math.max(r * 0.001, 0.001);
+        this.perspectiveCamera.far = Math.max(r * 150, 10000);
+        this.perspectiveCamera.updateProjectionMatrix();
 
-        // Generate Edge Lines for CAD look
-        this.generateEdgeLines();
+        // Apply contrast adjustment if DXF opened under light theme
+        this.applyDxfThemeColors();
 
-        // Collect model components for Assembly Tree
+        // Defer edge lines generation for 3D meshes so first frame renders immediately
+        if (!isFlat2D) {
+            const edgeGen = this.loadGeneration;
+            this._edgeTimer = setTimeout(() => {
+                this._edgeTimer = null;
+                this.generateEdgeLines(edgeGen);
+            }, 40);
+        }
+
+        // Collect model components / DXF layers for Tree drawer
         this.modelComponents = [];
         this.selectedComponentId = null;
         this.clearHighlight();
         let partIndex = 1;
         this.currentModel.traverse((child) => {
+            if (child.userData && child.userData.skipModelTree) return;
+            if (child.userData && child.userData.isTextGroup) {
+                const count = child.children ? child.children.length : 0;
+                const comp = {
+                    id: this.modelComponents.length,
+                    name: child.name || 'DXF 文字与标注',
+                    object: child,
+                    faceCount: 0,
+                    vertexCount: count,
+                    type: 'text',
+                    visible: child.visible !== false
+                };
+                child.userData.componentId = comp.id;
+                this.modelComponents.push(comp);
+                return;
+            }
             if (child.isMesh || child.isLine || child.isLineSegments || child.isPoints) {
                 let pFaces = 0;
                 let pVerts = 0;
@@ -442,7 +848,7 @@ class ModelPeekViewer {
                     faceCount: Math.round(pFaces),
                     vertexCount: Math.round(pVerts),
                     type: child.isMesh ? 'mesh' : (child.isPoints ? 'points' : 'line'),
-                    visible: true
+                    visible: child.visible !== false
                 };
                 child.userData.componentId = comp.id;
                 this.modelComponents.push(comp);
@@ -459,17 +865,18 @@ class ModelPeekViewer {
         }
 
         // Update UI Panel
-        const fileName = filePath ? filePath.split(/[\/\\]/).pop() : "3D Model";
+        const fileName = displayName ? displayName.split(/[\/\\]/).pop() : "3D Model";
         this.updateInfoPanel({
             name: fileName,
             sizeX: size.x.toFixed(2),
             sizeY: size.y.toFixed(2),
-            sizeZ: size.z.toFixed(2),
+            sizeZ: this.is2DMode ? null : size.z.toFixed(2),
             vertices: Math.round(vertexCount).toLocaleString(),
             faces: Math.round(faceCount).toLocaleString()
         });
 
         this.hideLoader();
+        this.requestRender();
     }
 
     createDefaultMaterial() {
@@ -481,15 +888,37 @@ class ModelPeekViewer {
         });
     }
 
-    generateEdgeLines() {
+    generateEdgeLines(expectedGen) {
+        if (expectedGen !== undefined && expectedGen !== this.loadGeneration) return;
         if (this.edgeLines) {
             this.scene.remove(this.edgeLines);
+            this.disposeHierarchy(this.edgeLines);
             this.edgeLines = null;
         }
 
+        if (this.renderMode !== 'shaded_edges' || !this.currentModel) {
+            this.requestRender();
+            return;
+        }
+
         const edgeGroup = new THREE.Group();
+        let totalEdgeFaces = 0;
+        const MAX_MESH_FACES = 20000;
+        const MAX_TOTAL_EDGE_FACES = 40000;
+
         this.currentModel.traverse((child) => {
-            if (child.isMesh && child.geometry) {
+            if (child.isMesh && child.geometry && !(child.userData && child.userData.isTextLabel)) {
+                let pFaces = 0;
+                if (child.geometry.index) {
+                    pFaces = child.geometry.index.count / 3;
+                } else if (child.geometry.attributes && child.geometry.attributes.position) {
+                    pFaces = child.geometry.attributes.position.count / 3;
+                }
+                if (pFaces > MAX_MESH_FACES || (totalEdgeFaces + pFaces) > MAX_TOTAL_EDGE_FACES) {
+                    return;
+                }
+                totalEdgeFaces += pFaces;
+
                 const edgesGeometry = new THREE.EdgesGeometry(child.geometry, 28);
                 const line = new THREE.LineSegments(
                     edgesGeometry,
@@ -503,9 +932,10 @@ class ModelPeekViewer {
         });
 
         this.edgeLines = edgeGroup;
-        if (this.renderMode === 'shaded_edges') {
+        if (this.renderMode === 'shaded_edges' && this.edgeLines.children.length > 0) {
             this.scene.add(this.edgeLines);
         }
+        this.requestRender();
     }
 
     // Set Render Mode: 'shaded', 'shaded_edges', 'wireframe'
@@ -523,9 +953,16 @@ class ModelPeekViewer {
 
         this.currentModel.traverse((child) => {
             if (child.isMesh && child.material) {
-                child.material.wireframe = (mode === 'wireframe');
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((mat) => {
+                    if (mat) mat.wireframe = (mode === 'wireframe');
+                });
             }
         });
+        if (mode === 'shaded_edges' && (!this.edgeLines || this.edgeLines.children.length === 0)) {
+            this.generateEdgeLines(this.loadGeneration);
+        }
+        this.requestRender();
     }
 
     // Preset Views
@@ -552,28 +989,58 @@ class ModelPeekViewer {
 
         this.controls.target.copy(center);
         this.controls.update();
+        this.requestRender();
     }
 
     fitView() {
         if (!this.modelBBox) return;
 
+        if (this.is2DMode && this.orthoCamera) {
+            const bbox = this.currentModel ? new THREE.Box3().setFromObject(this.currentModel) : this.modelBBox;
+            const size = new THREE.Vector3();
+            const center = new THREE.Vector3();
+            bbox.getSize(size);
+            bbox.getCenter(center);
+            const maxXY = Math.max(size.x, size.y, 1);
+
+            const width = this.container.clientWidth || window.innerWidth;
+            const height = this.container.clientHeight || window.innerHeight;
+            const aspect = width / Math.max(height, 1);
+
+            this.orthoBaseHeight = Math.max(size.y * 1.18, (size.x * 1.12) / aspect, 1);
+            this.updateOrthoFrustum(width, height);
+            this.orthoCamera.zoom = 1;
+            this.orthoCamera.near = 0.1;
+            this.orthoCamera.far = Math.max(maxXY * 10, 10000);
+            this.orthoCamera.up.set(0, 1, 0);
+            this.orthoCamera.position.set(center.x, center.y, center.z + Math.max(maxXY, 100));
+            this.orthoCamera.lookAt(center);
+            this.orthoCamera.updateProjectionMatrix();
+
+            this.controls.target.copy(center);
+            this.controls.update();
+            this.requestRender();
+            return;
+        }
+
         const center = this.modelCenter;
         const maxDim = this.modelRadius || 100;
 
         // Ensure distance limits accommodate this model scale dynamically
-        this.controls.minDistance = Math.max(maxDim * 0.0005, 0.001);
-        this.controls.maxDistance = Math.max(maxDim * 100, 100000000);
-        this.camera.near = Math.max(maxDim * 0.0005, 0.01);
-        this.camera.far = Math.max(maxDim * 200, 200000000);
-        this.camera.updateProjectionMatrix();
+        this.controls.minDistance = Math.max(maxDim * 0.005, 0.001);
+        this.controls.maxDistance = Math.max(maxDim * 50, 10000);
+        this.perspectiveCamera.near = Math.max(maxDim * 0.001, 0.001);
+        this.perspectiveCamera.far = Math.max(maxDim * 150, 10000);
+        this.perspectiveCamera.updateProjectionMatrix();
 
-        const fov = this.camera.fov * (Math.PI / 180);
+        const fov = this.perspectiveCamera.fov * (Math.PI / 180);
         let cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.8;
 
-        this.camera.position.set(center.x + cameraZ * 0.7, center.y + cameraZ * 0.6, center.z + cameraZ * 0.7);
-        this.camera.lookAt(center);
+        this.perspectiveCamera.position.set(center.x + cameraZ * 0.7, center.y + cameraZ * 0.6, center.z + cameraZ * 0.7);
+        this.perspectiveCamera.lookAt(center);
         this.controls.target.copy(center);
         this.controls.update();
+        this.requestRender();
     }
 
     setupEventListeners() {
@@ -597,6 +1064,32 @@ class ModelPeekViewer {
         const fitBtn = document.getElementById('btn-fit');
         if (fitBtn) {
             fitBtn.addEventListener('click', () => this.fitView());
+        }
+
+        // 2D Planar Mode controls
+        const mode2DBtn = document.getElementById('btn-mode-2d-toggle');
+        if (mode2DBtn) {
+            mode2DBtn.addEventListener('click', () => {
+                this.setViewMode2D(false);
+                const t = I18N[this.lang || 'zh'];
+                this.showToast(t.toast_mode_3d);
+            });
+        }
+        const back2DBtn = document.getElementById('btn-back-to-2d');
+        if (back2DBtn) {
+            back2DBtn.addEventListener('click', () => {
+                this.setViewMode2D(true);
+                const t = I18N[this.lang || 'zh'];
+                this.showToast(t.toast_mode_2d);
+            });
+        }
+        const fit2DBtn = document.getElementById('btn-fit-2d');
+        if (fit2DBtn) {
+            fit2DBtn.addEventListener('click', () => this.fitView());
+        }
+        const rot2DBtn = document.getElementById('btn-rotate-2d');
+        if (rot2DBtn) {
+            rot2DBtn.addEventListener('click', () => this.rotate2D(90));
         }
 
         // Bounding Box Dimensions button
@@ -697,8 +1190,13 @@ class ModelPeekViewer {
         window.addEventListener('drop', (e) => {
             e.preventDefault();
             if (e.dataTransfer.files.length > 0) {
+                if (this._activeBlobUrl) {
+                    URL.revokeObjectURL(this._activeBlobUrl);
+                    this._activeBlobUrl = null;
+                }
                 const file = e.dataTransfer.files[0];
                 const url = URL.createObjectURL(file);
+                this._activeBlobUrl = url;
                 this.loadModel(url, file.name);
             }
         });
@@ -706,11 +1204,21 @@ class ModelPeekViewer {
         // WebView2 host message listener
         if (window.chrome && window.chrome.webview) {
             window.chrome.webview.addEventListener('message', (event) => {
-                const data = event.data;
+                let data = event.data;
                 if (typeof data === 'string') {
-                    this.loadModel(data);
-                } else if (data && data.action === 'load') {
-                    this.loadModel(data.path);
+                    const trimmed = data.trim();
+                    if (trimmed.startsWith('{')) {
+                        try { data = JSON.parse(trimmed); } catch (_) { }
+                    } else {
+                        this.loadModel(data);
+                        return;
+                    }
+                }
+                if (data && data.action === 'load' && data.path) {
+                    this.loadModel(data.path, data.name);
+                } else if (data && data.action === 'error') {
+                    this.hideLoader();
+                    this.showToast(`模型转换失败: ${data.name || ''}`);
                 }
             });
         }
@@ -733,14 +1241,21 @@ class ModelPeekViewer {
 
     clearMeasure() {
         this.measurePoints = [];
-        this.measureMarkers.forEach(m => this.scene.remove(m));
+        this.measureMarkers.forEach(m => {
+            this.scene.remove(m);
+            if (m.geometry) m.geometry.dispose();
+            if (m.material) m.material.dispose();
+        });
         this.measureMarkers = [];
         if (this.measureLine) {
             this.scene.remove(this.measureLine);
+            if (this.measureLine.geometry) this.measureLine.geometry.dispose();
+            if (this.measureLine.material) this.measureLine.material.dispose();
             this.measureLine = null;
         }
         const res = document.getElementById('measure-result');
         if (res) res.innerText = "点击模型拾取两点";
+        this.requestRender();
     }
 
     onCanvasClick(event) {
@@ -751,11 +1266,18 @@ class ModelPeekViewer {
         this.mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
         this.raycaster.setFromCamera(this.mouse, this.camera);
+        const zoomFactor = (this.is2DMode && this.orthoCamera) ? Math.max(this.orthoCamera.zoom || 1, 0.05) : 1;
+        this.raycaster.params.Line.threshold = Math.max((this.modelRadius || 100) * 0.012 / zoomFactor, 0.1);
         const intersects = this.raycaster.intersectObject(this.currentModel, true);
 
         if (intersects.length > 0) {
-            const pt = intersects[0].point;
-            this.addMeasurePoint(pt);
+            this.addMeasurePoint(intersects[0].point);
+        } else if (this.is2DMode) {
+            const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -this.modelCenter.z);
+            const hit = new THREE.Vector3();
+            if (this.raycaster.ray.intersectPlane(plane, hit)) {
+                this.addMeasurePoint(hit);
+            }
         }
     }
 
@@ -794,6 +1316,7 @@ class ModelPeekViewer {
             const res = document.getElementById('measure-result');
             if (res) res.innerText = "已拾取第 1 点，请点击第 2 点...";
         }
+        this.requestRender();
     }
 
     toggleSection(enable) {
@@ -859,18 +1382,36 @@ class ModelPeekViewer {
         if (!this.currentModel) return;
         this.currentModel.traverse((child) => {
             if (child.isMesh && child.material) {
-                child.material.clippingPlanes = planes;
-                child.material.clipShadows = true;
-                child.material.needsUpdate = true;
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((mat) => {
+                    if (!mat) return;
+                    mat.clippingPlanes = planes;
+                    mat.clipShadows = true;
+                    mat.needsUpdate = true;
+                });
             }
         });
+        this.requestRender();
     }
 
     checkUrlParameters() {
         const params = new URLSearchParams(window.location.search);
         const file = params.get('file');
+        const displayName = params.get('name');
+        const loading = params.get('loading');
         if (file) {
-            this.loadModel(file);
+            this.loadModel(file, displayName || undefined);
+        } else if (loading === '1') {
+            const label = displayName || '模型';
+            this.showLoader(`正在解析: ${label}...`);
+            this.updateInfoPanel({
+                name: label,
+                sizeX: "--",
+                sizeY: "--",
+                sizeZ: "--",
+                vertices: "--",
+                faces: "--"
+            });
         } else {
             // Display empty welcome guide
             this.hideLoader();
@@ -905,9 +1446,15 @@ class ModelPeekViewer {
     showToast(msg) {
         const toast = document.getElementById('toast');
         if (toast) {
-            toast.innerText = msg;
+            toast.textContent = msg;
             toast.style.display = 'block';
-            setTimeout(() => { toast.style.display = 'none'; }, 3500);
+            if (this._toastTimer) {
+                clearTimeout(this._toastTimer);
+            }
+            this._toastTimer = setTimeout(() => {
+                toast.style.display = 'none';
+                this._toastTimer = null;
+            }, 3500);
         }
     }
 
@@ -951,7 +1498,7 @@ class ModelPeekViewer {
 
             const badge = document.createElement('span');
             badge.className = 'tree-badge';
-            badge.textContent = comp.faceCount > 0 ? `${comp.faceCount}面` : `${comp.vertexCount}点`;
+            badge.textContent = comp.type === 'text' ? `${comp.vertexCount}条` : (comp.faceCount > 0 ? `${comp.faceCount}面` : `${comp.vertexCount}点`);
 
             item.appendChild(eye);
             item.appendChild(name);
@@ -981,14 +1528,21 @@ class ModelPeekViewer {
         }
 
         this.buildModelTreeUI();
+        this.requestRender();
     }
 
     selectComponent(id) {
+        const t = I18N[this.lang || 'zh'];
         if (this.selectedComponentId === id) {
             this.selectedComponentId = null;
             this.clearHighlight();
             const statusEl = document.getElementById('tree-status');
-            if (statusEl) statusEl.innerHTML = '<span>点击部件选中高亮，点眼睛切换可见性</span>';
+            if (statusEl) {
+                statusEl.textContent = '';
+                const sp = document.createElement('span');
+                sp.textContent = t.tree_status;
+                statusEl.appendChild(sp);
+            }
             this.buildModelTreeUI();
             return;
         }
@@ -1004,7 +1558,14 @@ class ModelPeekViewer {
             const compBBox = new THREE.Box3().setFromObject(comp.object);
             const compSize = new THREE.Vector3();
             compBBox.getSize(compSize);
-            statusEl.innerHTML = `<span>选中: <b>${comp.name}</b> (${compSize.x.toFixed(1)}×${compSize.y.toFixed(1)}×${compSize.z.toFixed(1)}mm)</span>`;
+            statusEl.textContent = '';
+            const sp = document.createElement('span');
+            sp.appendChild(document.createTextNode('选中: '));
+            const b = document.createElement('b');
+            b.textContent = comp.name;
+            sp.appendChild(b);
+            sp.appendChild(document.createTextNode(` (${compSize.x.toFixed(1)}×${compSize.y.toFixed(1)}×${compSize.z.toFixed(1)}mm)`));
+            statusEl.appendChild(sp);
         }
 
         this.buildModelTreeUI();
@@ -1020,13 +1581,16 @@ class ModelPeekViewer {
         box.material.opacity = 0.85;
         this.scene.add(box);
         this.highlightHelper = box;
+        this.requestRender();
     }
 
     clearHighlight() {
         if (this.highlightHelper) {
             this.scene.remove(this.highlightHelper);
             if (this.highlightHelper.geometry) this.highlightHelper.geometry.dispose();
+            if (this.highlightHelper.material) this.highlightHelper.material.dispose();
             this.highlightHelper = null;
+            this.requestRender();
         }
     }
 
@@ -1041,13 +1605,20 @@ class ModelPeekViewer {
         this.selectedComponentId = null;
         this.clearHighlight();
         const statusEl = document.getElementById('tree-status');
-        if (statusEl) statusEl.innerHTML = '<span>已恢复所有零部件显示</span>';
+        if (statusEl) {
+            statusEl.textContent = '';
+            const sp = document.createElement('span');
+            sp.textContent = '已恢复所有零部件显示';
+            statusEl.appendChild(sp);
+        }
         this.buildModelTreeUI();
+        this.requestRender();
     }
 
     setTheme(themeName) {
         this.currentTheme = themeName;
-        document.body.className = themeName;
+        document.body.classList.remove('theme-dark', 'theme-blueprint', 'theme-studio', 'theme-grid');
+        document.body.classList.add(themeName);
         if (themeName === 'theme-studio') {
             if (this.gridHelper && this.gridHelper.material) this.gridHelper.material.color.setHex(0xaaaaaa);
             if (this.ambientLight) this.ambientLight.intensity = 0.9;
@@ -1058,11 +1629,15 @@ class ModelPeekViewer {
             if (this.gridHelper && this.gridHelper.material) this.gridHelper.material.color.setHex(0x444b58);
             if (this.ambientLight) this.ambientLight.intensity = 0.65;
         }
+        this.applyDxfThemeColors();
+        this.requestRender();
     }
 
     updateInfoPanel(stats) {
         document.getElementById('stat-name').innerText = stats.name;
-        document.getElementById('stat-dims').innerText = `${stats.sizeX} × ${stats.sizeY} × ${stats.sizeZ} mm`;
+        document.getElementById('stat-dims').innerText = (stats.sizeZ === null || stats.sizeZ === undefined)
+            ? `${stats.sizeX} × ${stats.sizeY} mm`
+            : `${stats.sizeX} × ${stats.sizeY} × ${stats.sizeZ} mm`;
         document.getElementById('stat-vertices').innerText = stats.vertices;
         document.getElementById('stat-faces').innerText = stats.faces;
     }
@@ -1081,6 +1656,7 @@ class ModelPeekViewer {
         }
 
         if (!this.showDimensions || !this.currentModel || !this.modelBBox) {
+            this.requestRender();
             return;
         }
 
@@ -1146,17 +1722,20 @@ class ModelPeekViewer {
             min.x - offset - tickLen, max.y, max.z
         );
 
-        // --- Z Dimension (Bottom Left) ---
-        linePositions.push(
-            min.x - offset, min.y, min.z,
-            min.x - offset, min.y, max.z
-        );
-        linePositions.push(
-            min.x, min.y, min.z,
-            min.x - offset - tickLen, min.y, min.z,
-            min.x, min.y, max.z,
-            min.x - offset - tickLen, min.y, max.z
-        );
+        const isFlat = size.z < Math.max(size.x, size.y, 1e-6) * 0.001;
+        if (!isFlat) {
+            // --- Z Dimension (Bottom Left) ---
+            linePositions.push(
+                min.x - offset, min.y, min.z,
+                min.x - offset, min.y, max.z
+            );
+            linePositions.push(
+                min.x, min.y, min.z,
+                min.x - offset - tickLen, min.y, min.z,
+                min.x, min.y, max.z,
+                min.x - offset - tickLen, min.y, max.z
+            );
+        }
 
         const lineGeom = new THREE.BufferGeometry();
         lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
@@ -1164,23 +1743,26 @@ class ModelPeekViewer {
         dimLines.renderOrder = 998;
         group.add(dimLines);
 
-        // 3. Text Sprites for X, Y, Z
-        const spriteScale = maxDim * 0.22;
+        // 3. Text Sprites for X, Y (and Z for 3D models)
+        const spriteScale = maxDim * 0.16;
 
         const labelX = this.createLabelSprite(`X: ${size.x.toFixed(1)} mm`, spriteScale);
-        labelX.position.set(boxCenter.x, min.y, max.z + offset + tickLen * 1.5);
+        labelX.position.set(boxCenter.x, isFlat ? (min.y - offset) : min.y, isFlat ? max.z : (max.z + offset + tickLen * 1.5));
         group.add(labelX);
 
         const labelY = this.createLabelSprite(`Y: ${size.y.toFixed(1)} mm`, spriteScale);
         labelY.position.set(min.x - offset - tickLen * 1.5, boxCenter.y, max.z);
         group.add(labelY);
 
-        const labelZ = this.createLabelSprite(`Z: ${size.z.toFixed(1)} mm`, spriteScale);
-        labelZ.position.set(min.x - offset - tickLen * 1.5, min.y, boxCenter.z);
-        group.add(labelZ);
+        if (!isFlat) {
+            const labelZ = this.createLabelSprite(`Z: ${size.z.toFixed(1)} mm`, spriteScale);
+            labelZ.position.set(min.x - offset - tickLen * 1.5, min.y, boxCenter.z);
+            group.add(labelZ);
+        }
 
         this.dimensionGroup = group;
         this.scene.add(this.dimensionGroup);
+        this.requestRender();
     }
 
     createLabelSprite(text, scale) {
@@ -1265,9 +1847,27 @@ class ModelPeekViewer {
         setText('btn-view-front', t.view_front);
         setText('btn-view-right', t.view_right);
         setText('btn-fit', t.fit);
+        setText('btn-mode-2d-toggle', t.mode_2d);
+        setText('btn-back-to-2d', t.mode_2d);
+        setText('btn-fit-2d', t.fit_2d);
+        setText('btn-rotate-2d', t.rotate_2d);
         setText('btn-dimensions', t.dimensions);
         setText('btn-measure', t.measure);
         setText('btn-section', t.section);
+
+        const themeSelect = document.getElementById('theme-selector');
+        if (themeSelect && themeSelect.options) {
+            const themeLabels = {
+                'theme-dark': t.theme_dark,
+                'theme-blueprint': t.theme_blueprint,
+                'theme-studio': t.theme_studio,
+                'theme-grid': t.theme_grid
+            };
+            for (let i = 0; i < themeSelect.options.length; i++) {
+                const opt = themeSelect.options[i];
+                if (themeLabels[opt.value]) opt.textContent = themeLabels[opt.value];
+            }
+        }
 
         const measureTitle = document.querySelector('#measure-bar .tool-title');
         if (measureTitle) measureTitle.innerText = t.measure_title;
@@ -1285,7 +1885,12 @@ class ModelPeekViewer {
         const searchInput = document.getElementById('tree-search-input');
         if (searchInput) searchInput.placeholder = t.tree_search_placeholder;
         const treeStatus = document.getElementById('tree-status');
-        if (treeStatus && !this.selectedComponentId) treeStatus.innerHTML = `<span>${t.tree_status}</span>`;
+        if (treeStatus && !this.selectedComponentId) {
+            treeStatus.textContent = '';
+            const sp = document.createElement('span');
+            sp.textContent = t.tree_status;
+            treeStatus.appendChild(sp);
+        }
 
         const statLabels = document.querySelectorAll('#info-panel .stat-label');
         if (statLabels.length >= 3) {
@@ -1293,6 +1898,9 @@ class ModelPeekViewer {
             statLabels[1].innerText = t.verts_label;
             statLabels[2].innerText = t.faces_label;
         }
+
+        // Apply 2D/3D specific labels AFTER default 3D labels so 2D mode titles are preserved
+        this.updateModeLabels();
 
         const loaderText = document.getElementById('loader-text');
         if (loaderText && (loaderText.innerText.includes('解析') || loaderText.innerText.includes('Loading'))) {

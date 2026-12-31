@@ -1,4 +1,4 @@
-# ModelPeek Release Packaging Script
+﻿# ModelPeek Release Packaging Script
 $ErrorActionPreference = "Stop"
 
 $Version = "v2.1.3"
@@ -11,9 +11,13 @@ Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host "   ModelPeek $Version Packaging Pipeline" -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
-# 1. Trigger fresh build
+# 1. Trigger fresh build (compatible with both Windows PowerShell 5.1 and pwsh 7+)
 Write-Host "[1/5] Running automated build pipeline..." -ForegroundColor Yellow
-& pwsh -ExecutionPolicy Bypass -File "$Root\scripts\build.ps1"
+& "$Root\scripts\build.ps1" -NoRegister
+if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+    Write-Error "Build pipeline failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
 
 # 2. Prepare Staging
 $Staging = Join-Path $Root "release_staging\ModelPeek_$Version"
@@ -24,10 +28,12 @@ New-Item -ItemType Directory -Path $Staging | Out-Null
 Copy-Item -Force "$Root\dist\ModelPeekExtension.dll" $Staging
 Copy-Item -Force "$Root\dist\ModelPeekWorker.exe" $Staging
 Copy-Item -Force "$Root\dist\ModelPeekSettings.exe" $Staging
+Copy-Item -Force "$Root\dist\ModelPeekUninstall.exe" $Staging
 Copy-Item -Force "$Root\dist\WebView2Loader.dll" $Staging
 Copy-Item -Force "$Root\dist\cad_processor.py" $Staging
 Copy-Item -Force "$Root\dist\install.bat" $Staging
 Copy-Item -Force "$Root\dist\uninstall.bat" $Staging
+Copy-Item -Force "$Root\LICENSE" $Staging
 Copy-Item -Recurse -Force "$Root\dist\viewer" $Staging
 if (Test-Path "$Root\dist\python") {
     Copy-Item -Recurse -Force "$Root\dist\python" $Staging
@@ -41,12 +47,12 @@ $ReadmeContent = @"
 ModelPeek 是一个轻量、高效、极其稳定的 Windows 资源管理器 3D/CAD 预览插件。
 支持在文件夹中直接查看真实立体 3D 缩略图，并在右侧预览窗格（Alt+P）中进行全交互式的 3D 旋转、缩放、剖切、零部件装配树与工程三维标注。
 
-【v2.1.1 重磅更新与稳定性加固】
-1. Windows 11 多标签页（Tabbed Explorer）死句柄自愈：彻底根治标签页切换导致预览空白的问题；
-2. AutoCAD 2023 专属图纸关联与防劫持：根除第三方办公套件对 DXF 图纸的强行接管，恢复原生 AutoCAD 图标与双击打开；
-3. 全新高精度工业测试套件：提供包含点云 PCD、CAD IGES/STEP、刀路 GCODE 等全 18 种格式的 sample_models2 示例库；
-4. 三维包围盒工程尺寸标注 (3D BBox Dimensions)：一键标注长宽高实体工程尺寸线与药丸标签；
-5. 全格式覆盖 18 种工业/3D 数据格式；
+【v2.1.3 更新与安全加固】
+1. 专属 2D 平面 DXF 图纸预览模式：正交投影、左/中/右键平移、滚轮缩放、90° 旋转、图层面板与平板 2D 缩略图；
+2. WebView2 虚拟主机隔离：移除 --disable-web-security 与 --allow-file-access-from-files，改用官方 HTTPS 虚拟主机映射并修复 DOM XSS；
+3. 安全卸载与注册表保护：修复卸载器临时副本自委派、目录合法性校验与 LocalAppDataLow 清理；卸载/注销仅删除 ModelPeek 自有 CLSID（含 ProgID），绝不误伤第三方 CAD 扩展；
+4. 收敛 MOTW 解除范围：安装仅解除安装目录本身，控制中心手动解锁严格限制 18 种 3D/CAD 白名单后缀；
+5. Windows 11 多标签页死句柄自愈、防抢焦点与按需渲染（静止零开销）；
 6. 完整中英双语国际化跟随系统。
 
 【支持文件格式（全 18 种）】
@@ -63,11 +69,11 @@ ModelPeek 是一个轻量、高效、极其稳定的 Windows 资源管理器 3D/
 【使用技巧】
 1. 打开任意包含 3D 模型的文件夹即可看到立体缩略图；
 2. 资源管理器中按键盘 Alt + P 快捷键开启/关闭右侧 3D 预览窗格；
-3. 视口操作：左键旋转、右键平移、滚轮缩放；顶部工具栏可切换视图、线框模式、动态截面剖切、三维标注及零部件装配树；
+3. 3D 视口操作：左键旋转、中/右键平移、滚轮缩放；2D DXF 模式：左/中/右键平移、滚轮缩放、双击适配全图；
 4. 双击文件仍由您默认的 CAD/3D 专业软件打开，绝不抢占关联。
 
 【卸载方法】
-- 在 Windows“设置 - 安装的应用”中卸载，或运行 uninstall.bat 即可一键彻底清理。
+- 在 Windows“设置 - 安装的应用”中卸载，或运行 ModelPeekUninstall.exe / uninstall.bat 即可一键彻底清理。
 
 GitHub: https://github.com/MIke-Slim/ModelPeek
 "@
@@ -105,7 +111,17 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 $SetupItem = Get-Item $SetupExe
-Write-Host "  -> Success: $($SetupItem.Name) ($([math]::Round($SetupItem.Length / 1MB, 2)) MB)" -ForegroundColor Green
+$SetupSha256 = (Get-FileHash -Path $SetupExe -Algorithm SHA256).Hash.ToUpper()
+Write-Host "  -> Success: $($SetupItem.Name) ($([math]::Round($SetupItem.Length / 1MB, 2)) MB, SHA256: $SetupSha256)" -ForegroundColor Green
+
+# Sync Winget installer manifest SHA256
+$WingetInstallerYaml = Join-Path $Root "manifests\m\MIke-Slim\ModelPeek\$VerNum\MIke-Slim.ModelPeek.installer.yaml"
+if (Test-Path $WingetInstallerYaml) {
+    $yamlContent = Get-Content -Path $WingetInstallerYaml -Raw -Encoding utf8
+    $updatedYaml = [regex]::Replace($yamlContent, 'InstallerSha256:\s*[0-9A-Fa-f]{64}', "InstallerSha256: $SetupSha256")
+    Set-Content -Path $WingetInstallerYaml -Value $updatedYaml -NoNewline -Encoding utf8
+    Write-Host "  -> Synced Winget InstallerSha256: $SetupSha256" -ForegroundColor Green
+}
 
 # 5. Clean up temporary payload and staging
 Write-Host "[5/5] Cleaning up temporary staging..." -ForegroundColor Yellow

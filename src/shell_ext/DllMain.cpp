@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #include <vector>
 #include <string>
+#include <set>
 #include "Guids.h"
 #include "ClassFactory.h"
 #include "ModelPeekThumbnailProvider.h"
@@ -70,7 +71,50 @@ static void DeleteRegTreeIfExists(HKEY root, LPCWSTR subKey) {
     RegDeleteTreeW(root, subKey);
 }
 
-// Supported file extensions
+static bool ClsidExistsInRegistry(LPCWSTR clsidStr) {
+    std::wstring path = std::wstring(L"CLSID\\") + clsidStr;
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        RegCloseKey(hKey);
+        return true;
+    }
+    return false;
+}
+
+static void RemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR expectedClsid) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        WCHAR val[128] = {0};
+        DWORD sz = sizeof(val);
+        LONG res = RegQueryValueExW(hKey, NULL, NULL, NULL, (LPBYTE)val, &sz);
+        RegCloseKey(hKey);
+        if (res == ERROR_SUCCESS && _wcsicmp(val, expectedClsid) == 0) {
+            RegDeleteTreeW(root, keyPath.c_str());
+        }
+    }
+}
+
+static void RestoreOrRemoveShellExIfOurs(HKEY root, const std::wstring& keyPath, LPCWSTR ourClsid, LPCWSTR restoreClsid) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(root, keyPath.c_str(), 0, KEY_READ | KEY_WRITE, &hKey) == ERROR_SUCCESS) {
+        WCHAR val[128] = {0};
+        DWORD sz = sizeof(val);
+        LONG res = RegQueryValueExW(hKey, NULL, NULL, NULL, (LPBYTE)val, &sz);
+        if (res == ERROR_SUCCESS && _wcsicmp(val, ourClsid) == 0) {
+            if (root == HKEY_LOCAL_MACHINE && restoreClsid && ClsidExistsInRegistry(restoreClsid)) {
+                RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE*)restoreClsid, (DWORD)((wcslen(restoreClsid) + 1) * sizeof(WCHAR)));
+                RegCloseKey(hKey);
+                return;
+            }
+            RegCloseKey(hKey);
+            RegDeleteTreeW(root, keyPath.c_str());
+            return;
+        }
+        RegCloseKey(hKey);
+    }
+}
+
+// Supported file extensions (v2.1.3 - 18 formats)
 static const LPCWSTR SUPPORTED_EXTS[] = {
     // Standard CAD & Mesh
     L".step", L".stp", L".stl", L".obj", L".fbx", L".glb", L".gltf", L".3mf",
@@ -81,6 +125,72 @@ static const LPCWSTR SUPPORTED_EXTS[] = {
     // Tier 3 (AutoCAD & Point Clouds):
     L".dxf", L".pcd"
 };
+
+// Legacy removed extensions & ProgIDs from older experimental builds
+static const LPCWSTR LEGACY_REMOVED_EXTS[] = {
+    L".sldprt", L".sldasm", L".ipt", L".iam", L".rvt",
+    L".las", L".laz", L".inp", L".vtu", L".vtk"
+};
+
+static const LPCWSTR LEGACY_REMOVED_PROGIDS[] = {
+    L"SldPart.Document", L"Inventor.PartDocument", L"AutoCADLayerState"
+};
+
+static void CleanLegacyRegistrations(HKEY root) {
+    static const LPCWSTR THUMB_KEY = L"\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
+    static const LPCWSTR PREV_KEY  = L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+    static const LPCWSTR SW_THUMB_HANDLER_CLSID = L"{72670837-AA64-4C1D-AB58-A9D9D31A1216}";
+
+    for (LPCWSTR ext : LEGACY_REMOVED_EXTS) {
+        std::wstring base = std::wstring(L"Software\\Classes\\") + ext;
+        if (_wcsicmp(ext, L".sldprt") == 0) {
+            RestoreOrRemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING, SW_THUMB_HANDLER_CLSID);
+        } else {
+            RemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        }
+        RemoveShellExIfOurs(root, base + PREV_KEY,  CLSID_PREVIEW_STRING);
+    }
+    for (LPCWSTR pid : LEGACY_REMOVED_PROGIDS) {
+        std::wstring base = std::wstring(L"Software\\Classes\\") + pid;
+        RemoveShellExIfOurs(root, base + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        RemoveShellExIfOurs(root, base + PREV_KEY,  CLSID_PREVIEW_STRING);
+    }
+}
+
+static std::vector<std::wstring> CollectProgIdsForExt(HKEY root, LPCWSTR ext) {
+    std::set<std::wstring> uniquePids;
+    auto queryProgId = [&](HKEY hR, const std::wstring& kPath, LPCWSTR vName) {
+        HKEY hK = NULL;
+        if (RegOpenKeyExW(hR, kPath.c_str(), 0, KEY_READ, &hK) == ERROR_SUCCESS) {
+            WCHAR val[256] = {0};
+            DWORD sz = sizeof(val);
+            if (RegQueryValueExW(hK, vName, NULL, NULL, (LPBYTE)val, &sz) == ERROR_SUCCESS && val[0] != L'\0') {
+                uniquePids.insert(val);
+            }
+            RegCloseKey(hK);
+        }
+    };
+
+    queryProgId(root, std::wstring(L"Software\\Classes\\") + ext, NULL);
+    queryProgId(HKEY_CURRENT_USER, std::wstring(L"Software\\Classes\\") + ext, NULL);
+    queryProgId(HKEY_LOCAL_MACHINE, std::wstring(L"Software\\Classes\\") + ext, NULL);
+    queryProgId(HKEY_CURRENT_USER, std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") + ext + L"\\UserChoice", L"ProgId");
+
+    HKEY hOpenWith = NULL;
+    std::wstring owPath = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") + ext + L"\\OpenWithProgids";
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, owPath.c_str(), 0, KEY_READ, &hOpenWith) == ERROR_SUCCESS) {
+        DWORD idx = 0;
+        WCHAR vName[256] = {0};
+        DWORD vLen = 256;
+        while (RegEnumValueW(hOpenWith, idx++, vName, &vLen, NULL, NULL, NULL, NULL) == ERROR_SUCCESS) {
+            if (vLen > 0) uniquePids.insert(vName);
+            vLen = 256;
+        }
+        RegCloseKey(hOpenWith);
+    }
+
+    return std::vector<std::wstring>(uniquePids.begin(), uniquePids.end());
+}
 
 static HKEY GetRegistryRoot() {
     HKEY testKey = NULL;
@@ -129,36 +239,7 @@ STDAPI DllRegisterServer() {
         SetRegString(root, shellExPrev.c_str(), NULL, CLSID_PREVIEW_STRING);
 
         // Also query any associated ProgIDs so Explorer uses ModelPeek even with 3rd party associations
-        std::vector<std::wstring> progIds;
-        auto QueryProgId = [&](HKEY hR, const std::wstring& kPath, LPCWSTR vName) {
-            HKEY hK = NULL;
-            if (RegOpenKeyExW(hR, kPath.c_str(), 0, KEY_READ, &hK) == ERROR_SUCCESS) {
-                WCHAR val[256] = {0};
-                DWORD sz = sizeof(val);
-                if (RegQueryValueExW(hK, vName, NULL, NULL, (LPBYTE)val, &sz) == ERROR_SUCCESS && val[0] != L'\0') {
-                    progIds.push_back(val);
-                }
-                RegCloseKey(hK);
-            }
-        };
-
-        QueryProgId(root, std::wstring(L"Software\\Classes\\") + ext, NULL);
-        QueryProgId(HKEY_CURRENT_USER, std::wstring(L"Software\\Classes\\") + ext, NULL);
-        QueryProgId(HKEY_LOCAL_MACHINE, std::wstring(L"Software\\Classes\\") + ext, NULL);
-        QueryProgId(HKEY_CURRENT_USER, std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") + ext + L"\\UserChoice", L"ProgId");
-
-        HKEY hOpenWith = NULL;
-        std::wstring owPath = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") + ext + L"\\OpenWithProgids";
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, owPath.c_str(), 0, KEY_READ, &hOpenWith) == ERROR_SUCCESS) {
-            DWORD idx = 0;
-            WCHAR vName[256] = {0};
-            DWORD vLen = 256;
-            while (RegEnumValueW(hOpenWith, idx++, vName, &vLen, NULL, NULL, NULL, NULL) == ERROR_SUCCESS) {
-                if (vLen > 0) progIds.push_back(vName);
-                vLen = 256;
-            }
-            RegCloseKey(hOpenWith);
-        }
+        std::vector<std::wstring> progIds = CollectProgIdsForExt(root, ext);
 
         for (const auto& pid : progIds) {
             if (pid.empty()) continue;
@@ -169,14 +250,21 @@ STDAPI DllRegisterServer() {
         }
     }
 
+    // 5. Remove any stale v2.2.0 experimental registrations (always clean HKCU, and HKLM when admin)
+    CleanLegacyRegistrations(HKEY_CURRENT_USER);
+    if (root == HKEY_LOCAL_MACHINE) {
+        CleanLegacyRegistrations(HKEY_LOCAL_MACHINE);
+    }
+
     // Notify Explorer of shell changes
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     LogTrace(L"DllRegisterServer completed successfully.");
     return S_OK;
 }
 
-STDAPI DllUnregisterServer() {
-    HKEY root = GetRegistryRoot();
+static void UnregisterOwnShellExInRoot(HKEY root) {
+    static const LPCWSTR THUMB_KEY = L"\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
+    static const LPCWSTR PREV_KEY  = L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 
     std::wstring thumbClsidKey = L"Software\\Classes\\CLSID\\" + std::wstring(CLSID_THUMBNAIL_STRING);
     DeleteRegTreeIfExists(root, thumbClsidKey.c_str());
@@ -184,18 +272,35 @@ STDAPI DllUnregisterServer() {
     std::wstring prevClsidKey = L"Software\\Classes\\CLSID\\" + std::wstring(CLSID_PREVIEW_STRING);
     DeleteRegTreeIfExists(root, prevClsidKey.c_str());
 
-    HKEY hKey;
+    HKEY hKey = NULL;
     if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers", 0, KEY_WRITE, &hKey) == ERROR_SUCCESS) {
         RegDeleteValueW(hKey, CLSID_PREVIEW_STRING);
         RegCloseKey(hKey);
     }
 
     for (LPCWSTR ext : SUPPORTED_EXTS) {
-        std::wstring shellExThumb = std::wstring(L"Software\\Classes\\") + ext + L"\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}";
-        DeleteRegTreeIfExists(root, shellExThumb.c_str());
+        std::wstring extBase = std::wstring(L"Software\\Classes\\") + ext;
+        RemoveShellExIfOurs(root, extBase + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+        RemoveShellExIfOurs(root, extBase + PREV_KEY,  CLSID_PREVIEW_STRING);
 
-        std::wstring shellExPrev = std::wstring(L"Software\\Classes\\") + ext + L"\\ShellEx\\{8895b1c6-b41f-4c1c-a562-0d564250836f}";
-        DeleteRegTreeIfExists(root, shellExPrev.c_str());
+        std::vector<std::wstring> progIds = CollectProgIdsForExt(root, ext);
+        for (const auto& pid : progIds) {
+            if (pid.empty()) continue;
+            std::wstring pBase = std::wstring(L"Software\\Classes\\") + pid;
+            RemoveShellExIfOurs(root, pBase + THUMB_KEY, CLSID_THUMBNAIL_STRING);
+            RemoveShellExIfOurs(root, pBase + PREV_KEY,  CLSID_PREVIEW_STRING);
+        }
+    }
+}
+
+STDAPI DllUnregisterServer() {
+    HKEY root = GetRegistryRoot();
+
+    UnregisterOwnShellExInRoot(HKEY_CURRENT_USER);
+    CleanLegacyRegistrations(HKEY_CURRENT_USER);
+    if (root == HKEY_LOCAL_MACHINE) {
+        UnregisterOwnShellExInRoot(HKEY_LOCAL_MACHINE);
+        CleanLegacyRegistrations(HKEY_LOCAL_MACHINE);
     }
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
