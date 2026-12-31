@@ -16,6 +16,11 @@ if (-not (Test-Path $Gxx)) {
     exit 1
 }
 
+# Ensure dist output directory exists
+if (-not (Test-Path "$Root\dist")) {
+    New-Item -ItemType Directory -Path "$Root\dist" | Out-Null
+}
+
 # Stop running processes to prevent file lock during compilation
 Stop-Process -Name prevhost -Force -ErrorAction SilentlyContinue
 Stop-Process -Name ModelPeekPeek -Force -ErrorAction SilentlyContinue
@@ -86,11 +91,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "  -> Success: dist\ModelPeekUninstall.exe" -ForegroundColor Green
 
-# 5. Synchronize Web Viewer Assets and Scripts
+# 5. Synchronize Web Viewer Assets, Runtime DLL and Scripts
 Write-Host "[5/5] Synchronizing Viewer and Worker scripts to dist..." -ForegroundColor Yellow
 if (-not (Test-Path "$Root\dist\viewer")) { New-Item -ItemType Directory -Path "$Root\dist\viewer" | Out-Null }
 Copy-Item -Recurse -Force "$Root\src\viewer\*" "$Root\dist\viewer"
 Copy-Item -Force "$Root\src\worker\cad_processor.py" "$Root\dist\cad_processor.py"
+if ((-not (Test-Path "$Root\dist\WebView2Loader.dll")) -and (Test-Path "$Root\tools\WebView2Loader.dll")) {
+    Copy-Item -Force "$Root\tools\WebView2Loader.dll" "$Root\dist\WebView2Loader.dll"
+}
 Write-Host "  -> Success: dist\viewer and cad_processor.py updated" -ForegroundColor Green
 
 # 6. Re-register ModelPeekExtension.dll (unless -NoRegister specified)

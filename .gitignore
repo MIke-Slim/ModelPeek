@@ -1,5 +1,9 @@
-# Third-party bulky runtimes & toolchains
-dist/occt/
+# Build outputs & bundled runtimes (distributed via Releases / CI, not Git)
+dist/*
+!dist/install.bat
+!dist/uninstall.bat
+
+# Third-party bulky toolchains
 tools/*
 !tools/WebView2Loader.dll.lib
 !tools/WebView2Loader.dll
@@ -9,13 +13,9 @@ tools/*
 *.tmp
 *.tmp.*
 *.zip
-!dist/python/*.zip
 *.old
 __pycache__/
 *.pyc
-dist/*Setup.exe
-dist/*_Setup.exe
-dist/*.o
 tests/*.exe
 release_staging/
 sample_models/*.bmp

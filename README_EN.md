@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/MIke-Slim/ModelPeek/releases"><img src="https://img.shields.io/github/v/release/MIke-Slim/ModelPeek?color=0078D7&label=Release" alt="GitHub Release"></a>
   <a href="https://github.com/MIke-Slim/ModelPeek"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-blue" alt="Platform"></a>
-  <a href="https://modelpeek.mythickoala2.chatgpt.site"><img src="https://img.shields.io/badge/Website-modelpeek-orange" alt="Official Website"></a>
+  <a href="https://modelpeek.ccwu.cc"><img src="https://img.shields.io/badge/Website-modelpeek-orange" alt="Official Website"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License"></a>
   <a href="https://buymeacoffee.com/mikeslim"><img src="https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Donate-yellow.svg?logo=buy-me-a-coffee" alt="Buy Me A Coffee"></a>
   <a href="https://github.com/microsoft/winget-pkgs"><img src="https://img.shields.io/badge/Winget-MIke--Slim.ModelPeek-brightgreen" alt="Winget"></a>
@@ -17,14 +17,14 @@
 
 No need to launch heavy and slow industrial CAD software. ModelPeek lets you inspect 3D & CAD models just like standard images or PDFs: view vivid, high-resolution 3D thumbnails directly in Windows folders, and rotate, zoom, slice, measure, and annotate models in the native Explorer preview pane (`Alt + P`)!
 
-🌐 **Official Website**: [https://modelpeek.mythickoala2.chatgpt.site](https://modelpeek.mythickoala2.chatgpt.site)  
+🌐 **Official Website**: [https://modelpeek.ccwu.cc](https://modelpeek.ccwu.cc)  
 📦 **GitHub Repository**: [https://github.com/MIke-Slim/ModelPeek](https://github.com/MIke-Slim/ModelPeek)
 
 ---
 
 ## 📥 Download & Installation
 
-Visit the [GitHub Releases page](https://github.com/MIke-Slim/ModelPeek/releases) or the [Official Download Page](https://modelpeek.mythickoala2.chatgpt.site) for the latest release:
+Visit the [GitHub Releases page](https://github.com/MIke-Slim/ModelPeek/releases) or the [Official Download Page](https://modelpeek.ccwu.cc) for the latest release:
 
 ### Option 1: Standalone Installer (Recommended)
 1. Download **`ModelPeek_v2.1.3_Setup.exe`**;
