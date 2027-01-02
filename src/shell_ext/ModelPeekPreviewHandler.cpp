@@ -41,6 +41,81 @@ static bool IsValidStlCacheFile(const std::wstring& path) {
     return sz >= MIN_VALID_STL_BYTES && sz <= MAX_VALID_STL_BYTES;
 }
 
+static std::wstring GetViewerPrefsPath() {
+    std::wstring lowDir = GetLocalLowDir();
+    if (lowDir.empty()) return L"";
+    return lowDir + L"\\viewer_prefs.ini";
+}
+
+static bool IsValidViewerTheme(const std::wstring& theme) {
+    return theme == L"theme-dark" || theme == L"theme-blueprint" ||
+           theme == L"theme-studio" || theme == L"theme-grid";
+}
+
+static bool IsValidViewerLang(const std::wstring& lang) {
+    return lang == L"zh" || lang == L"en";
+}
+
+static std::wstring GetDefaultSystemLang() {
+    return (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE) ? L"zh" : L"en";
+}
+
+static void LoadViewerPrefs(std::wstring& outTheme, std::wstring& outLang) {
+    outTheme = L"theme-dark";
+    outLang = GetDefaultSystemLang();
+
+    std::wstring path = GetViewerPrefsPath();
+    if (path.empty()) return;
+
+    HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return;
+
+    char buf[512] = {0};
+    DWORD read = 0;
+    BOOL ok = ReadFile(hFile, buf, sizeof(buf) - 1, &read, NULL);
+    CloseHandle(hFile);
+    if (!ok || read == 0) return;
+
+    std::string content(buf, read);
+    size_t start = 0;
+    while (start < content.size()) {
+        size_t end = content.find('\n', start);
+        std::string line = (end == std::string::npos) ? content.substr(start) : content.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+
+        size_t eq = line.find('=');
+        if (eq != std::string::npos) {
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            std::wstring wv(v.begin(), v.end());
+            if (k == "theme" && IsValidViewerTheme(wv)) {
+                outTheme = wv;
+            } else if (k == "lang" && IsValidViewerLang(wv)) {
+                outLang = wv;
+            }
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+}
+
+static void SaveViewerPrefs(const std::wstring& theme, const std::wstring& lang) {
+    if (!IsValidViewerTheme(theme) || !IsValidViewerLang(lang)) return;
+    std::wstring path = GetViewerPrefsPath();
+    if (path.empty()) return;
+
+    std::string data = "theme=" + std::string(theme.begin(), theme.end()) +
+                       "\nlang=" + std::string(lang.begin(), lang.end()) + "\n";
+
+    HANDLE hFile = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return;
+
+    DWORD written = 0;
+    WriteFile(hFile, data.data(), (DWORD)data.size(), &written, NULL);
+    FlushFileBuffers(hFile);
+    CloseHandle(hFile);
+}
+
 static std::wstring GetLowerExt(const std::wstring& filePath) {
     size_t dot = filePath.find_last_of(L'.');
     if (dot == std::wstring::npos) return L"";
@@ -146,6 +221,7 @@ ModelPeekPreviewHandler::ModelPeekPreviewHandler()
     ZeroMemory(&m_navCompletedToken, sizeof(m_navCompletedToken));
     ZeroMemory(&m_accelKeyToken, sizeof(m_accelKeyToken));
     ZeroMemory(&m_moveFocusToken, sizeof(m_moveFocusToken));
+    ZeroMemory(&m_webMessageToken, sizeof(m_webMessageToken));
     InitializeCriticalSection(&m_cs);
     LogTrace(L"ModelPeekPreviewHandler created");
     InterlockedIncrement(&g_serverLocks);
@@ -744,17 +820,26 @@ void ModelPeekPreviewHandler::NavigateToViewer(const std::wstring& modelPath, co
         MapFolderToVirtualHost(L"viewer.modelpeek.local", viewerHtml.substr(0, sep));
     }
 
+    std::wstring prefTheme, prefLang;
+    LoadViewerPrefs(prefTheme, prefLang);
+
     std::wstringstream url;
     url << L"https://viewer.modelpeek.local/index.html";
     if (loadingOnly) {
-        url << L"?loading=1&name=" << UrlEncodePath(displayName, false);
+        url << L"?loading=1&name=" << UrlEncodePath(displayName, false)
+            << L"&theme=" << UrlEncodePath(prefTheme, false)
+            << L"&lang=" << UrlEncodePath(prefLang, false);
     } else {
         std::wstring virtualModelUrl = MapFileToVirtualUrl(modelPath);
         if (virtualModelUrl.empty()) {
-            url << L"?loading=0&name=" << UrlEncodePath(displayName, false);
+            url << L"?loading=0&name=" << UrlEncodePath(displayName, false)
+                << L"&theme=" << UrlEncodePath(prefTheme, false)
+                << L"&lang=" << UrlEncodePath(prefLang, false);
         } else {
             url << L"?file=" << UrlEncodePath(virtualModelUrl, false)
-                << L"&name=" << UrlEncodePath(displayName, false);
+                << L"&name=" << UrlEncodePath(displayName, false)
+                << L"&theme=" << UrlEncodePath(prefTheme, false)
+                << L"&lang=" << UrlEncodePath(prefLang, false);
         }
     }
 
@@ -820,6 +905,10 @@ void ModelPeekPreviewHandler::RemoveWebViewEventHandlers() {
     if (m_webview && m_navCompletedToken.value != 0) {
         m_webview->remove_NavigationCompleted(m_navCompletedToken);
         ZeroMemory(&m_navCompletedToken, sizeof(m_navCompletedToken));
+    }
+    if (m_webview && m_webMessageToken.value != 0) {
+        m_webview->remove_WebMessageReceived(m_webMessageToken);
+        ZeroMemory(&m_webMessageToken, sizeof(m_webMessageToken));
     }
     if (m_controller && m_accelKeyToken.value != 0) {
         m_controller->remove_AcceleratorKeyPressed(m_accelKeyToken);
@@ -937,6 +1026,28 @@ bool ModelPeekPreviewHandler::InitWebView2() {
                 auto* navHandler = MakeNavigationCompletedHandler(onNavCompleted);
                 m_webview->add_NavigationCompleted(navHandler, &m_navCompletedToken);
                 navHandler->Release();
+
+                auto onWebMessage = [](ICoreWebView2* /*sender*/, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                    if (!args) return S_OK;
+                    LPWSTR rawMsg = nullptr;
+                    if (SUCCEEDED(args->TryGetWebMessageAsString(&rawMsg)) && rawMsg) {
+                        std::wstring msg(rawMsg);
+                        CoTaskMemFree(rawMsg);
+                        if (msg.rfind(L"prefs:", 0) == 0) {
+                            std::wstring rest = msg.substr(6);
+                            size_t sepPos = rest.find(L':');
+                            if (sepPos != std::wstring::npos) {
+                                std::wstring theme = rest.substr(0, sepPos);
+                                std::wstring lang = rest.substr(sepPos + 1);
+                                SaveViewerPrefs(theme, lang);
+                            }
+                        }
+                    }
+                    return S_OK;
+                };
+                auto* msgHandler = MakeWebMessageReceivedHandler(onWebMessage);
+                m_webview->add_WebMessageReceived(msgHandler, &m_webMessageToken);
+                msgHandler->Release();
             }
 
             // Forward Explorer-level accelerator keys when preview pane does have focus

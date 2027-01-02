@@ -158,7 +158,7 @@ class ModelPeekViewer {
         this.lang = 'zh';
 
         this.init();
-        this.initI18n();
+        this.initPreferences();
         this.setupEventListeners();
         this.checkUrlParameters();
     }
@@ -1174,13 +1174,67 @@ class ModelPeekViewer {
             });
         }
 
-        // Theme selector
-        const themeSelector = document.getElementById('theme-selector');
-        if (themeSelector) {
-            themeSelector.addEventListener('change', (e) => {
-                this.setTheme(e.target.value);
-            });
+        // Prevent toolbar clicks from interacting with WebGL canvas / OrbitControls
+        const topToolbar = document.getElementById('top-toolbar');
+        if (topToolbar) {
+            topToolbar.addEventListener('pointerdown', (e) => e.stopPropagation());
+            topToolbar.addEventListener('mousedown', (e) => e.stopPropagation());
         }
+
+        // Custom DOM dropdowns (reliable inside Explorer prevhost WebView2)
+        const closeAllDropdowns = () => {
+            document.querySelectorAll('.custom-dropdown.open').forEach((dd) => {
+                dd.classList.remove('open');
+                const trig = dd.querySelector('.dropdown-trigger');
+                if (trig) trig.setAttribute('aria-expanded', 'false');
+            });
+        };
+
+        const bindDropdown = (dropdownId, triggerId) => {
+            const dd = document.getElementById(dropdownId);
+            const trig = document.getElementById(triggerId);
+            if (!dd || !trig) return;
+            trig.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const willOpen = !dd.classList.contains('open');
+                closeAllDropdowns();
+                if (willOpen) {
+                    dd.classList.add('open');
+                    trig.setAttribute('aria-expanded', 'true');
+                }
+            });
+        };
+
+        bindDropdown('theme-dropdown', 'theme-trigger');
+        bindDropdown('lang-dropdown', 'lang-trigger');
+
+        document.querySelectorAll('.dropdown-option[data-theme-value]').forEach((opt) => {
+            opt.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                this.setTheme(opt.dataset.themeValue, true);
+                closeAllDropdowns();
+            });
+        });
+
+        document.querySelectorAll('.dropdown-option[data-lang-value]').forEach((opt) => {
+            opt.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                this.setLanguage(opt.dataset.langValue, true);
+                closeAllDropdowns();
+            });
+        });
+
+        document.addEventListener('pointerdown', (e) => {
+            if (!e.target.closest || !e.target.closest('.custom-dropdown')) {
+                closeAllDropdowns();
+            }
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeAllDropdowns();
+        });
 
         // Canvas click for measuring
         this.renderer.domElement.addEventListener('pointerdown', (e) => this.onCanvasClick(e));
@@ -1615,7 +1669,53 @@ class ModelPeekViewer {
         this.requestRender();
     }
 
-    setTheme(themeName) {
+    loadStoredPref(key) {
+        try {
+            return window.localStorage ? window.localStorage.getItem(key) : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    saveStoredPref(key, value) {
+        try {
+            if (window.localStorage) window.localStorage.setItem(key, value);
+        } catch (_) { }
+    }
+
+    persistPrefs() {
+        const theme = this.currentTheme || 'theme-dark';
+        const lang = this.lang || 'zh';
+        this.saveStoredPref('modelpeek_theme', theme);
+        this.saveStoredPref('modelpeek_lang', lang);
+        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+            try {
+                window.chrome.webview.postMessage(`prefs:${theme}:${lang}`);
+            } catch (_) { }
+        }
+    }
+
+    initPreferences() {
+        const validThemes = ['theme-dark', 'theme-blueprint', 'theme-studio', 'theme-grid'];
+        const urlParams = new URLSearchParams(window.location.search);
+
+        let theme = urlParams.get('theme') || this.loadStoredPref('modelpeek_theme') || 'theme-dark';
+        if (!validThemes.includes(theme)) theme = 'theme-dark';
+
+        let lang = urlParams.get('lang') || this.loadStoredPref('modelpeek_lang');
+        if (!lang || !I18N[lang]) {
+            const langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || navigator.userLanguage || 'zh'];
+            const hasZh = langs.some(l => String(l || '').toLowerCase().startsWith('zh'));
+            lang = hasZh ? 'zh' : 'en';
+        }
+
+        this.setTheme(theme, false);
+        this.setLanguage(lang, false);
+    }
+
+    setTheme(themeName, persist = true) {
+        const validThemes = ['theme-dark', 'theme-blueprint', 'theme-studio', 'theme-grid'];
+        if (!validThemes.includes(themeName)) themeName = 'theme-dark';
         this.currentTheme = themeName;
         document.body.classList.remove('theme-dark', 'theme-blueprint', 'theme-studio', 'theme-grid');
         document.body.classList.add(themeName);
@@ -1629,8 +1729,25 @@ class ModelPeekViewer {
             if (this.gridHelper && this.gridHelper.material) this.gridHelper.material.color.setHex(0x444b58);
             if (this.ambientLight) this.ambientLight.intensity = 0.65;
         }
+
+        const t = I18N[this.lang || 'zh'];
+        const themeLabelMap = {
+            'theme-dark': t.theme_dark,
+            'theme-blueprint': t.theme_blueprint,
+            'theme-studio': t.theme_studio,
+            'theme-grid': t.theme_grid
+        };
+        const themeLabel = document.getElementById('theme-label');
+        if (themeLabel && themeLabelMap[themeName]) {
+            themeLabel.textContent = themeLabelMap[themeName];
+        }
+        document.querySelectorAll('.dropdown-option[data-theme-value]').forEach((opt) => {
+            opt.classList.toggle('active', opt.dataset.themeValue === themeName);
+        });
+
         this.applyDxfThemeColors();
         this.requestRender();
+        if (persist) this.persistPrefs();
     }
 
     updateInfoPanel(stats) {
@@ -1811,25 +1928,7 @@ class ModelPeekViewer {
         return sprite;
     }
 
-    initI18n() {
-        const urlParams = new URLSearchParams(window.location.search);
-        let lang = urlParams.get('lang');
-        if (!lang) {
-            const navLang = (navigator.language || navigator.userLanguage || 'zh').toLowerCase();
-            lang = navLang.startsWith('zh') ? 'zh' : 'en';
-        }
-        this.setLanguage(lang);
-
-        const langSelect = document.getElementById('lang-selector');
-        if (langSelect) {
-            langSelect.value = this.lang;
-            langSelect.addEventListener('change', (e) => {
-                this.setLanguage(e.target.value);
-            });
-        }
-    }
-
-    setLanguage(lang) {
+    setLanguage(lang, persist = true) {
         if (!I18N[lang]) lang = 'zh';
         this.lang = lang;
         const t = I18N[lang];
@@ -1855,19 +1954,29 @@ class ModelPeekViewer {
         setText('btn-measure', t.measure);
         setText('btn-section', t.section);
 
-        const themeSelect = document.getElementById('theme-selector');
-        if (themeSelect && themeSelect.options) {
-            const themeLabels = {
-                'theme-dark': t.theme_dark,
-                'theme-blueprint': t.theme_blueprint,
-                'theme-studio': t.theme_studio,
-                'theme-grid': t.theme_grid
-            };
-            for (let i = 0; i < themeSelect.options.length; i++) {
-                const opt = themeSelect.options[i];
-                if (themeLabels[opt.value]) opt.textContent = themeLabels[opt.value];
-            }
+        const themeLabels = {
+            'theme-dark': t.theme_dark,
+            'theme-blueprint': t.theme_blueprint,
+            'theme-studio': t.theme_studio,
+            'theme-grid': t.theme_grid
+        };
+        document.querySelectorAll('.dropdown-option[data-theme-value]').forEach((opt) => {
+            const v = opt.dataset.themeValue;
+            if (themeLabels[v]) opt.textContent = themeLabels[v];
+            opt.classList.toggle('active', v === (this.currentTheme || 'theme-dark'));
+        });
+        const themeLabelEl = document.getElementById('theme-label');
+        if (themeLabelEl && themeLabels[this.currentTheme || 'theme-dark']) {
+            themeLabelEl.textContent = themeLabels[this.currentTheme || 'theme-dark'];
         }
+
+        const langLabelEl = document.getElementById('lang-label');
+        if (langLabelEl) {
+            langLabelEl.textContent = lang === 'zh' ? '🇨🇳 简中' : '🇺🇸 EN';
+        }
+        document.querySelectorAll('.dropdown-option[data-lang-value]').forEach((opt) => {
+            opt.classList.toggle('active', opt.dataset.langValue === lang);
+        });
 
         const measureTitle = document.querySelector('#measure-bar .tool-title');
         if (measureTitle) measureTitle.innerText = t.measure_title;
@@ -1912,10 +2021,7 @@ class ModelPeekViewer {
             statName.innerText = t.waiting;
         }
 
-        const langSelect = document.getElementById('lang-selector');
-        if (langSelect && langSelect.value !== lang) {
-            langSelect.value = lang;
-        }
+        if (persist) this.persistPrefs();
     }
 }
 

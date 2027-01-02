@@ -41,16 +41,28 @@
             <button class="btn" id="btn-measure" title="测量两点距离">📏 测量</button>
             <button class="btn only-3d" id="btn-section" title="剖切截面观察">✂️ 剖切</button>
             <button class="btn" id="btn-tree" title="图层 / 零部件列表"><span id="tree-btn-label">🌲 部件</span> (<span id="tree-count">0</span>)</button>
-            <select id="theme-selector" class="theme-select" title="视口背景主题">
-                <option value="theme-dark">🌌 深色科技</option>
-                <option value="theme-blueprint">📐 工业蓝图</option>
-                <option value="theme-studio">💡 摄影白底</option>
-                <option value="theme-grid">🏁 透明棋盘</option>
-            </select>
-            <select id="lang-selector" class="theme-select" title="Language / 界面语言">
-                <option value="zh">🇨🇳 简中</option>
-                <option value="en">🇺🇸 EN</option>
-            </select>
+            <div class="custom-dropdown" id="theme-dropdown">
+                <button type="button" class="btn dropdown-trigger" id="theme-trigger" aria-haspopup="listbox" aria-expanded="false" title="视口背景主题">
+                    <span class="dropdown-label" id="theme-label">🌌 深色科技</span>
+                    <span class="dropdown-caret" aria-hidden="true">▾</span>
+                </button>
+                <div class="dropdown-menu" id="theme-menu" role="listbox">
+                    <button type="button" class="dropdown-option active" data-theme-value="theme-dark" role="option">🌌 深色科技</button>
+                    <button type="button" class="dropdown-option" data-theme-value="theme-blueprint" role="option">📐 工业蓝图</button>
+                    <button type="button" class="dropdown-option" data-theme-value="theme-studio" role="option">💡 摄影白底</button>
+                    <button type="button" class="dropdown-option" data-theme-value="theme-grid" role="option">🏁 透明棋盘</button>
+                </div>
+            </div>
+            <div class="custom-dropdown" id="lang-dropdown">
+                <button type="button" class="btn dropdown-trigger" id="lang-trigger" aria-haspopup="listbox" aria-expanded="false" title="Language / 界面语言">
+                    <span class="dropdown-label" id="lang-label">🇨🇳 简中</span>
+                    <span class="dropdown-caret" aria-hidden="true">▾</span>
+                </button>
+                <div class="dropdown-menu dropdown-menu-right" id="lang-menu" role="listbox">
+                    <button type="button" class="dropdown-option active" data-lang-value="zh" role="option">🇨🇳 简中</button>
+                    <button type="button" class="dropdown-option" data-lang-value="en" role="option">🇺🇸 EN</button>
+                </div>
+            </div>
         </div>
     </div>
 

@@ -68,6 +68,7 @@ private:
     EventRegistrationToken m_navCompletedToken;
     EventRegistrationToken m_accelKeyToken;
     EventRegistrationToken m_moveFocusToken;
+    EventRegistrationToken m_webMessageToken;
 
     CRITICAL_SECTION m_cs;
     std::wstring m_pendingModelPath;

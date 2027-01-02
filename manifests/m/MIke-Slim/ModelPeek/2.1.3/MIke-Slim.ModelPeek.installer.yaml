@@ -15,7 +15,7 @@ Installers:
   - Architecture: x64
     InstallerType: exe
     InstallerUrl: https://github.com/MIke-Slim/ModelPeek/releases/download/v2.1.3/ModelPeek_v2.1.3_Setup.exe
-    InstallerSha256: DB0CA0CB58985114EA1AFFD5D922B488D30BD8EDC9F3E39338D4615E6EBCAF6C
+    InstallerSha256: 878D7E795609B8D544BB6548B20278A8F4F0E26C4074EE391FBD9C05E10B50F6
     InstallerSwitches:
       Silent: /S
       SilentWithProgress: /S
